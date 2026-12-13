@@ -1,0 +1,229 @@
+export type EntryKind = "income" | "expense";
+export type EntryStatus = "planned" | "settled";
+export type DataConfidence = "confirmed" | "estimated" | "pending" | "historical" | "simulated";
+export type FinancialScope = "personal" | "shared" | "partner";
+
+export interface Entry {
+  id: string;
+  date: string;
+  kind: EntryKind;
+  amountCents: number;
+  category: string;
+  description: string;
+  account: string;
+  status: EntryStatus;
+  confidence: DataConfidence;
+  scope: FinancialScope;
+  note: string;
+}
+
+export interface FinancialGoal {
+  id: string;
+  name: string;
+  targetCents: number;
+  currentCents: number;
+  targetDate: string;
+  monthlyContributionCents: number;
+  priority: "high" | "normal";
+}
+
+export interface Account {
+  id: string;
+  name: string;
+  institution: string;
+  type: string;
+  openingBalanceCents: number | null;
+  balanceDate: string;
+  owner: string;
+}
+
+export interface Card {
+  id: string;
+  name: string;
+  institution: string;
+  limitCents: number | null;
+  closingDay: number | null;
+  dueDay: number | null;
+  owner: string;
+}
+
+export interface AppData {
+  entries: Entry[];
+  goals: FinancialGoal[];
+  accounts: Account[];
+  cards: Card[];
+  categories: string[];
+  weddingAmountConfirmed: boolean;
+}
+
+export const STORAGE_KEY = "acsale.v1";
+
+export const initialData: AppData = {
+  entries: [],
+  goals: [
+    { id: "wedding", name: "Minha meta prioritária", targetCents: 0, currentCents: 0, targetDate: "", monthlyContributionCents: 0, priority: "high" }
+  ],
+  accounts: [],
+  cards: [],
+  categories: ["Salário", "Renda extra", "Décimo terceiro", "Moradia", "Alimentação", "Transporte", "Saúde", "Educação", "Cartão de crédito", "Assinaturas", "Casamento", "Celular", "Seguro do carro", "Outros"],
+  weddingAmountConfirmed: false
+};
+
+export function parseMoneyToCents(value: string): number | null {
+  const normalized = value.trim().replace(/\s/g, "").replace(/^R\$\s?/, "");
+  if (!normalized) return null;
+  const isBrazilianFormat = normalized.includes(",");
+  if (isBrazilianFormat && !/^-?(?:\d+|\d{1,3}(?:\.\d{3})+),\d{1,2}$/.test(normalized)) return null;
+  if (!isBrazilianFormat && !/^-?\d+(?:\.\d{1,2})?$/.test(normalized)) return null;
+  const cleaned = isBrazilianFormat
+    ? normalized.replace(/\./g, "").replace(",", ".")
+    : normalized;
+  const numeric = Number(cleaned);
+  if (!Number.isFinite(numeric)) return null;
+  return Math.round(numeric * 100);
+}
+
+export function formatMoney(cents: number | null): string {
+  if (cents === null) return "—";
+  return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
+}
+
+export function calculateMonth(entries: Entry[], month: string) {
+  const selected = entries.filter((entry) => entry.date.startsWith(month));
+  const settledIncome = selected.filter((entry) => entry.kind === "income" && entry.status === "settled").reduce((sum, entry) => sum + entry.amountCents, 0);
+  const settledExpense = selected.filter((entry) => entry.kind === "expense" && entry.status === "settled").reduce((sum, entry) => sum + entry.amountCents, 0);
+  const plannedIncome = selected.filter((entry) => entry.kind === "income" && entry.status === "planned").reduce((sum, entry) => sum + entry.amountCents, 0);
+  const plannedExpense = selected.filter((entry) => entry.kind === "expense" && entry.status === "planned").reduce((sum, entry) => sum + entry.amountCents, 0);
+  return { settledIncome, settledExpense, plannedIncome, plannedExpense, actualNet: settledIncome - settledExpense, projectedNet: settledIncome + plannedIncome - settledExpense - plannedExpense };
+}
+
+export function calculateAccountBalance(account: Account, entries: Entry[]): number | null {
+  if (account.openingBalanceCents === null || !account.balanceDate) return null;
+  const movementCents = entries
+    .filter((entry) => entry.account === account.name && entry.status === "settled" && entry.date > account.balanceDate)
+    .reduce((sum, entry) => sum + (entry.kind === "income" ? entry.amountCents : -entry.amountCents), 0);
+  return account.openingBalanceCents + movementCents;
+}
+
+export function getWeddingProgress(goal: FinancialGoal, confirmedBalance: boolean) {
+  const remainingCents = Math.max(goal.targetCents - goal.currentCents, 0);
+  const monthsRemaining = goal.targetDate ? Math.max(
+    0,
+    (new Date(`${goal.targetDate}T00:00:00`).getFullYear() - new Date().getFullYear()) * 12 +
+      (new Date(`${goal.targetDate}T00:00:00`).getMonth() - new Date().getMonth())
+  ) : 0;
+  const requiredMonthlyCents = monthsRemaining ? Math.ceil(remainingCents / monthsRemaining) : remainingCents;
+  return {
+    remainingCents,
+    percent: goal.targetCents ? Math.min((goal.currentCents / goal.targetCents) * 100, 100) : 0,
+    requiredMonthlyCents,
+    monthsRemaining,
+    confirmedBalance
+  };
+}
+
+export function detectReconciliationIssues(entries: Entry[]) {
+  const issues: { id: string; title: string; detail: string; severity: "warning" | "info" }[] = [];
+  const incomplete = entries.filter((entry) => entry.confidence === "pending");
+  if (incomplete.length) {
+    issues.push({
+      id: "pending-confirmation",
+      title: `${incomplete.length} lançamento(s) aguardam confirmação`,
+      detail: "Os valores pendentes não são tratados como pagos nem entram no saldo realizado.",
+      severity: "info"
+    });
+  }
+  const duplicateKeys = new Map<string, Entry[]>();
+  for (const entry of entries) {
+    const key = `${entry.date}|${entry.kind}|${entry.amountCents}|${entry.description.trim().toLowerCase()}`;
+    duplicateKeys.set(key, [...(duplicateKeys.get(key) ?? []), entry]);
+  }
+  for (const [key, duplicates] of duplicateKeys) {
+    if (duplicates.length > 1) {
+      issues.push({
+        id: `duplicate-${key}`,
+        title: "Possível lançamento duplicado",
+        detail: `${duplicates.map((entry) => entry.description).join(", ")} — confira antes de consolidar.`,
+        severity: "warning"
+      });
+    }
+  }
+  return issues;
+}
+
+export function loadAppData(storage: Pick<Storage, "getItem">): AppData {
+  const raw = storage.getItem(STORAGE_KEY);
+  if (!raw) return structuredClone(initialData);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new Error("Os dados locais do ACSALE não puderam ser lidos. Preserve uma cópia antes de reiniciar o armazenamento.");
+    }
+    throw error;
+  }
+  if (!isAppData(parsed)) throw new Error("Os dados salvos do ACSALE estão em formato inválido. Preserve uma cópia local antes de reiniciar o armazenamento.");
+  return parsed;
+}
+
+export function saveAppData(storage: Pick<Storage, "setItem">, data: AppData): void {
+  storage.setItem(STORAGE_KEY, JSON.stringify(data));
+}
+
+export function isAppData(value: unknown): value is AppData {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<AppData>;
+  return Array.isArray(candidate.entries) && candidate.entries.every(isEntry) &&
+    Array.isArray(candidate.goals) && candidate.goals.every(isGoal) && candidate.goals.some((goal) => goal.id === "wedding") &&
+    Array.isArray(candidate.accounts) && candidate.accounts.every(isAccount) &&
+    Array.isArray(candidate.cards) && candidate.cards.every(isCard) &&
+    Array.isArray(candidate.categories) && candidate.categories.every((category) => typeof category === "string") &&
+    typeof candidate.weddingAmountConfirmed === "boolean";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function isCents(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value);
+}
+
+function isEntry(value: unknown): value is Entry {
+  if (!isRecord(value)) return false;
+  return isText(value.id) && /^\d{4}-\d{2}-\d{2}$/.test(String(value.date)) &&
+    (value.kind === "income" || value.kind === "expense") && isCents(value.amountCents) && value.amountCents > 0 &&
+    isText(value.category) && isText(value.description) && isText(value.account) &&
+    (value.status === "planned" || value.status === "settled") &&
+    ["confirmed", "estimated", "pending", "historical", "simulated"].includes(String(value.confidence)) &&
+    ["personal", "shared", "partner"].includes(String(value.scope)) && isText(value.note);
+}
+
+function isGoal(value: unknown): value is FinancialGoal {
+  if (!isRecord(value)) return false;
+  return isText(value.id) && isText(value.name) && isCents(value.targetCents) && value.targetCents >= 0 &&
+    isCents(value.currentCents) && value.currentCents >= 0 && isText(value.targetDate) &&
+    isCents(value.monthlyContributionCents) && value.monthlyContributionCents >= 0 &&
+    (value.priority === "high" || value.priority === "normal");
+}
+
+function isAccount(value: unknown): value is Account {
+  if (!isRecord(value)) return false;
+  return isText(value.id) && isText(value.name) && isText(value.institution) && isText(value.type) &&
+    (value.openingBalanceCents === null || isCents(value.openingBalanceCents)) &&
+    isText(value.balanceDate) && isText(value.owner);
+}
+
+function isCard(value: unknown): value is Card {
+  if (!isRecord(value)) return false;
+  return isText(value.id) && isText(value.name) && isText(value.institution) &&
+    (value.limitCents === null || isCents(value.limitCents)) &&
+    (value.closingDay === null || (Number.isInteger(value.closingDay) && Number(value.closingDay) >= 1 && Number(value.closingDay) <= 31)) &&
+    (value.dueDay === null || (Number.isInteger(value.dueDay) && Number(value.dueDay) >= 1 && Number(value.dueDay) <= 31)) &&
+    isText(value.owner);
+}

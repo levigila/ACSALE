@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import {
+  STORAGE_KEY,
+  calculateAccountBalance,
+  calculateMonth,
+  detectReconciliationIssues,
+  initialData,
+  loadAppData,
+  parseMoneyToCents,
+  saveAppData
+} from "./finance";
+import type { Entry } from "./finance";
+
+const exampleEntries: Entry[] = [
+  { id: "income", date: "2026-12-15", kind: "income", amountCents: 100000, category: "Salário", description: "Entrada de teste", account: "A confirmar", status: "planned", confidence: "estimated", scope: "personal", note: "" },
+  { id: "expense", date: "2026-12-15", kind: "expense", amountCents: 25000, category: "Outros", description: "Despesa de teste", account: "A confirmar", status: "planned", confidence: "pending", scope: "personal", note: "" }
+];
+
+describe("money parsing", () => {
+  it("converts Brazilian currency to integer cents", () => {
+    expect(parseMoneyToCents("R$ 1.234,56")).toBe(123456);
+    expect(parseMoneyToCents("0,09")).toBe(9);
+    expect(parseMoneyToCents("-12,30")).toBe(-1230);
+  });
+
+  it("rejects malformed or empty values", () => {
+    expect(parseMoneyToCents("")).toBeNull();
+    expect(parseMoneyToCents("1.2.3,45")).toBeNull();
+    expect(parseMoneyToCents("R$ 4,567")).toBeNull();
+  });
+});
+
+describe("monthly cash flow", () => {
+  it("separates realized totals from forecast totals", () => {
+    const december = calculateMonth(exampleEntries, "2026-12");
+    expect(december.settledIncome).toBe(0);
+    expect(december.settledExpense).toBe(0);
+    expect(december.plannedIncome).toBe(100000);
+    expect(december.plannedExpense).toBe(25000);
+    expect(december.actualNet).toBe(0);
+    expect(december.projectedNet).toBe(75000);
+  });
+
+  it("only includes settled movements in the realized balance", () => {
+    const entries = exampleEntries.map((entry) =>
+      entry.id === "expense" ? { ...entry, status: "settled" as const } : entry
+    );
+    const december = calculateMonth(entries, "2026-12");
+    expect(december.settledExpense).toBe(25000);
+    expect(december.plannedExpense).toBe(0);
+    expect(december.actualNet).toBe(-25000);
+  });
+});
+
+describe("account balance", () => {
+  it("uses only settled movements after the balance date", () => {
+    const account = {
+      id: "checking",
+      name: "Conta principal",
+      institution: "Banco",
+      type: "Conta corrente",
+      openingBalanceCents: 50000,
+      balanceDate: "2026-12-10",
+      owner: "Pessoal"
+    };
+    const entries = [
+      { ...exampleEntries[0], date: "2026-12-09", account: "Conta principal", status: "settled" as const },
+      { ...exampleEntries[0], date: "2026-12-11", account: "Conta principal", status: "settled" as const },
+      { ...exampleEntries[1], date: "2026-12-12", account: "Conta principal", status: "settled" as const },
+      { ...exampleEntries[1], date: "2026-12-13", account: "Conta principal" }
+    ];
+    expect(calculateAccountBalance(account, entries)).toBe(125000);
+    expect(calculateAccountBalance({ ...account, openingBalanceCents: null }, entries)).toBeNull();
+    expect(calculateAccountBalance({ ...account, balanceDate: "" }, entries)).toBeNull();
+  });
+});
+
+describe("reconciliation", () => {
+  it("flags records awaiting confirmation", () => {
+    const issues = detectReconciliationIssues(exampleEntries);
+    expect(issues.some((issue) => issue.id === "pending-confirmation")).toBe(true);
+  });
+
+  it("flags possible duplicates", () => {
+    const entries = [exampleEntries[0], { ...exampleEntries[0], id: "other" }];
+    expect(detectReconciliationIssues(entries).some((issue) => issue.id.startsWith("duplicate-"))).toBe(true);
+  });
+});
+
+describe("local persistence", () => {
+  it("loads defaults as an isolated copy when storage is empty", () => {
+    const loaded = loadAppData({ getItem: () => null });
+    expect(loaded).toEqual(initialData);
+    expect(loaded).not.toBe(initialData);
+    expect(loaded.entries).not.toBe(initialData.entries);
+  });
+
+  it("saves and restores structured data", () => {
+    let savedKey = "";
+    let savedValue = "";
+    saveAppData({ setItem: (key, value) => { savedKey = key; savedValue = value; } }, initialData);
+    expect(savedKey).toBe(STORAGE_KEY);
+    expect(loadAppData({ getItem: (key) => key === savedKey ? savedValue : null })).toEqual(initialData);
+  });
+
+  it("surfaces corrupted stored data instead of silently resetting it", () => {
+    expect(() => loadAppData({ getItem: () => "not-json" })).toThrow();
+    expect(() => loadAppData({ getItem: () => '{"entries":[]}' })).toThrow();
+  });
+});
