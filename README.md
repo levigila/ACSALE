@@ -26,15 +26,17 @@ A exportação contém os dados efetivamente persistidos na aplicação anterior
 
 Um banco já preenchido não aceita essa importação inicial. Para evitar perda de dados, a gravação no servidor usa um número de versão: se outra sessão tiver salvo antes, o servidor rejeita a gravação e a tela mantém a cópia não salva para exportação. No modo servidor, alterações exigem **Salvar no servidor**; fechar a página sem salvar pode perdê-las.
 
-## Configuração futura no Render
+## Configuração automática no Render
 
-O arquivo `render.yaml` é um ponto de partida para um serviço Node e um PostgreSQL privado, pagos. Planos, disponibilidade e custos devem ser conferidos no painel do provedor. Não há infraestrutura criada por este projeto automaticamente.
+O `render.yaml` declara um web service Node e PostgreSQL privado; ambos usam planos pagos nesta configuração. O Blueprint preenche automaticamente `DATABASE_URL`, gera `SESSION_SECRET`, define o usuário inicial como `admin`, gera uma senha aleatória `ADMIN_PASSWORD` e o servidor deriva a origem HTTPS de `RENDER_EXTERNAL_HOSTNAME`. O servidor cria um hash bcrypt da senha gerada durante a inicialização. Esses valores não são incluídos no repositório.
 
-1. Faça uma revisão do código e confirme o plano, a região, backups e custo antes de criar recursos. O repositório e os arquivos distribuídos não devem conter dados financeiros reais, cópias JSON, senhas ou segredos.
-2. Gere localmente um hash bcrypt com `npm run password-hash`. A senha é digitada no terminal sem ser exibida; use pelo menos 16 caracteres e até 72 bytes UTF-8. O hash e a senha devem permanecer privados.
-3. Configure pessoalmente no painel do Render `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` e `PUBLIC_ORIGIN`. A origem deve ser exata, HTTPS, sem barra final, por exemplo `https://seu-dominio.example`. Não envie credenciais ou valores de variáveis pelo chat.
-4. O blueprint associa `DATABASE_URL` ao PostgreSQL interno e gera `SESSION_SECRET`. O serviço compila com `npm ci --include=dev && npm run build:server` e inicia com `npm start`. O servidor recusa iniciar com um frontend compilado no modo local.
-5. Valide autenticação, TLS, backups, importação, restauração e acesso indevido antes de inserir dados reais. Faça uma avaliação de segurança independente e configure monitoramento.
+1. Confirme no Render o plano, a região, backups e o custo. O repositório é público: nunca inclua dados financeiros, arquivos exportados ou credenciais nele.
+2. No Render, crie/sincronize o Blueprint usando este repositório e a branch `main`. Confira os recursos e cobranças antes de aprovar. A primeira sincronização pode criar serviço e banco novos; inspecione os serviços existentes para evitar recursos duplicados.
+3. Após o deploy, consulte `ADMIN_PASSWORD` nas variáveis do serviço Render, revele/copiei o valor no próprio painel e salve-o em um gerenciador de senhas. O usuário inicial é `admin`. Não cole a senha em logs, commits ou no chat. Se a senha não estiver disponível para leitura, defina diretamente no painel uma senha aleatória de pelo menos 16 caracteres e até 72 bytes UTF-8; salve e redeploy.
+4. Se o serviço já foi criado manualmente e não é gerenciado por um Blueprint, o `render.yaml` sozinho não altera esse serviço. Configure no painel dele `ADMIN_USERNAME=admin` e `ADMIN_PASSWORD` (senha forte e aleatória). Vincule `DATABASE_URL` a um PostgreSQL Render e configure `SESSION_SECRET` com pelo menos 32 caracteres aleatórios. `PUBLIC_ORIGIN` pode ficar vazio no Render: o servidor usa o hostname fornecido por Render. Não é necessário configurar `ADMIN_PASSWORD_HASH`.
+5. O comando de build é `npm ci --include=dev && npm run build:server`, e o comando de início é `npm start`. Valide autenticação, TLS, backups, importação, restauração e acesso indevido antes de inserir dados reais.
+
+Para instalações fora do Render que não possam guardar `ADMIN_PASSWORD`, gere um hash no terminal local com `npm run password-hash` e configure `ADMIN_PASSWORD_HASH` no gerenciador de segredos. Não configure simultaneamente `ADMIN_PASSWORD` e `ADMIN_PASSWORD_HASH`.
 
 **Conexão com o banco:** o blueprint usa a rede privada interna do Render; ele não configura TLS PostgreSQL adicional. A documentação do Render informa que a conexão interna pode usar certificados autoassinados. Avalie e configure transporte autenticado apropriado ao ambiente antes de guardar dados reais; não desative verificação de certificados como solução genérica.
 
