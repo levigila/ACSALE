@@ -97,12 +97,18 @@ const couple = z.object({
   leisure: z.string().max(64)
 }).strict();
 
+const categoryStyle = z.object({
+  icon: z.enum(["📁", "💰", "✨", "🏠", "🛒", "🚗", "💊", "📚", "💳", "🔁", "💍", "📱", "🛡️", "🎁", "✈️", "🍽️", "🐾", "🎓", "💡", "🎯"]),
+  color: z.string().regex(/^#[\da-fA-F]{6}$/)
+}).strict();
+
 export const documentSchema = z.object({
   entries: z.array(entry).max(10000),
   goals: z.array(goal).max(1000).refine((goals) => goals.some((item) => item.id === "wedding")),
   accounts: z.array(account).max(1000),
   cards: z.array(card).max(1000),
   categories: z.array(text).max(1000),
+  categoryStyles: z.record(z.string().min(1).max(256), categoryStyle).optional(),
   weddingAmountConfirmed: z.boolean(),
   couple: couple.optional(),
   recurringBills: z.array(recurringBill).max(1000).optional(),

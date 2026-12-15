@@ -6,6 +6,7 @@ import {
   calculateMonth,
   calculateThreeMonthReserveTarget,
   detectReconciliationIssues,
+  getCategoryStyle,
   initialData,
   isAppData,
   loadAppData,
@@ -99,6 +100,19 @@ describe("emergency reserve targets", () => {
   });
 });
 
+describe("category appearance", () => {
+  it("provides category-specific defaults and honors valid saved styles", () => {
+    expect(getCategoryStyle("Salário")).toEqual({ icon: "💰", color: "#2f9b72" });
+    expect(getCategoryStyle("Nova categoria")).toEqual({ icon: "📁", color: "#7188e2" });
+    expect(getCategoryStyle("Nova categoria", {
+      "Nova categoria": { icon: "🎯", color: "#123abc" }
+    })).toEqual({ icon: "🎯", color: "#123abc" });
+    expect(getCategoryStyle("Nova categoria", {
+      "Nova categoria": { icon: "invalid", color: "red" }
+    })).toEqual({ icon: "📁", color: "#7188e2" });
+  });
+});
+
 describe("goal contribution suggestions", () => {
   const asOf = new Date(2026, 11, 15);
 
@@ -185,5 +199,6 @@ describe("local persistence", () => {
     const loaded = loadAppData({ getItem: () => JSON.stringify(legacy) });
     expect(loaded.recurringBills).toEqual(initialData.recurringBills);
     expect(loaded.reserveTargetCents).toBe(137200);
+    expect(loaded.categoryStyles).toEqual({});
   });
 });

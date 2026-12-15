@@ -51,6 +51,11 @@ export interface FinancialNotification {
   targetPage: "entries" | "accounts" | "goals";
 }
 
+export interface CategoryStyle {
+  icon: string;
+  color: string;
+}
+
 export interface FinancialGoal {
   id: string;
   name: string;
@@ -99,6 +104,7 @@ export interface AppData {
   accounts: Account[];
   cards: Card[];
   categories: string[];
+  categoryStyles: Record<string, CategoryStyle>;
   weddingAmountConfirmed: boolean;
   couple?: CouplePlan;
   recurringBills: RecurringBill[];
@@ -106,6 +112,31 @@ export interface AppData {
 }
 
 export const STORAGE_KEY = "acsale.v1";
+
+export const categoryIcons = ["📁", "💰", "✨", "🏠", "🛒", "🚗", "💊", "📚", "💳", "🔁", "💍", "📱", "🛡️", "🎁", "✈️", "🍽️", "🐾", "🎓", "💡", "🎯"];
+
+const defaultCategoryStyles: Record<string, CategoryStyle> = {
+  "Salário": { icon: "💰", color: "#2f9b72" },
+  "Renda extra": { icon: "✨", color: "#8a63d2" },
+  "Décimo terceiro": { icon: "🎁", color: "#c27b35" },
+  "Moradia": { icon: "🏠", color: "#5477d8" },
+  "Alimentação": { icon: "🛒", color: "#53a36d" },
+  "Transporte": { icon: "🚗", color: "#4085b8" },
+  "Saúde": { icon: "💊", color: "#d45f67" },
+  "Educação": { icon: "📚", color: "#8a63d2" },
+  "Cartão de crédito": { icon: "💳", color: "#58678e" },
+  "Assinaturas": { icon: "🔁", color: "#a16ab4" },
+  "Casamento": { icon: "💍", color: "#d17b9b" },
+  "Celular": { icon: "📱", color: "#438eaa" },
+  "Seguro do carro": { icon: "🛡️", color: "#54838c" },
+  "Outros": { icon: "📁", color: "#7b879a" }
+};
+
+export function getCategoryStyle(category: string, styles?: Record<string, CategoryStyle>): CategoryStyle {
+  const saved = styles?.[category];
+  if (saved && categoryIcons.includes(saved.icon) && /^#[\da-f]{6}$/i.test(saved.color)) return saved;
+  return defaultCategoryStyles[category] ?? { icon: "📁", color: "#7188e2" };
+}
 
 export const initialData: AppData = {
   entries: [],
@@ -115,6 +146,7 @@ export const initialData: AppData = {
   accounts: [],
   cards: [],
   categories: ["Salário", "Renda extra", "Décimo terceiro", "Moradia", "Alimentação", "Transporte", "Saúde", "Educação", "Cartão de crédito", "Assinaturas", "Casamento", "Celular", "Seguro do carro", "Outros"],
+  categoryStyles: {},
   weddingAmountConfirmed: false,
   couple: { incomeOne: "", incomeTwo: "", essentials: "", saving: "", leisure: "" },
   recurringBills: [
@@ -280,6 +312,11 @@ export function isAppData(value: unknown): value is AppData {
     Array.isArray(candidate.accounts) && candidate.accounts.every(isAccount) &&
     Array.isArray(candidate.cards) && candidate.cards.every(isCard) &&
     Array.isArray(candidate.categories) && candidate.categories.every((category) => typeof category === "string") &&
+    (candidate.categoryStyles === undefined || (isRecord(candidate.categoryStyles) && Object.entries(candidate.categoryStyles).every(([name, style]) => {
+      if (!name || !isRecord(style)) return false;
+      return isText(style.icon) && categoryIcons.includes(style.icon) &&
+        isText(style.color) && /^#[\da-f]{6}$/i.test(style.color);
+    }))) &&
     typeof candidate.weddingAmountConfirmed === "boolean" &&
     (candidate.couple === undefined || isCouplePlan(candidate.couple)) &&
     (candidate.recurringBills === undefined || (Array.isArray(candidate.recurringBills) && candidate.recurringBills.every(isRecurringBill))) &&
@@ -290,6 +327,7 @@ export function normalizeAppData(value: AppData): AppData {
   return {
     ...structuredClone(initialData),
     ...value,
+    categoryStyles: value.categoryStyles ?? {},
     recurringBills: value.recurringBills ?? structuredClone(initialData.recurringBills),
     reserveTargetCents: value.reserveTargetCents ?? initialData.reserveTargetCents
   };

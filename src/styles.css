@@ -360,10 +360,20 @@ td { padding: 12px 13px; border-top: 1px solid #f1f3f7; color: #68758a; font-siz
 .add-category-form { display: flex; gap: 8px; margin: 14px 0; }
 .add-category-form input { max-width: 350px; }
 .category-list { border-top: 1px solid #eff1f5; }
-.category-row { min-height: 40px; display: flex; align-items: center; gap: 9px; border-bottom: 1px solid #f1f3f7; }
-.category-color { width: 9px; height: 9px; border-radius: 3px; background: #7188e2; }
-.category-row b { color: #5d6a80; font-size: 9px; }
-.category-default { margin-left: auto; color: #a0a9b6; font-size: 8px; }
+.category-row { min-height: 58px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #f1f3f7; }
+.category-icon { width: 36px; height: 36px; display: grid; flex: 0 0 auto; place-items: center; border-radius: 10px; font-size: 18px; }
+.category-row b { color: #45536b; font-size: 14px; font-weight: 650; }
+.category-default { margin-left: auto; color: #929daf; font-size: 10px; }
+.category-edit-button, .category-delete-button { width: 36px; height: 36px; display: grid; flex: 0 0 auto; place-items: center; border: 1px solid #e8ecf3; border-radius: 9px; color: #64728a; background: #fff; font-size: 17px; }
+.category-edit-button:hover { border-color: #cbd5fa; color: #4968d6; background: #f5f7ff; }
+.category-delete-button { color: #9d7c7b; font-size: 21px; }
+.category-delete-button:hover { border-color: #f0c7c3; color: #bc5c53; background: #fff7f6; }
+.category-icon-select { font-size: 20px !important; }
+.category-color-picker { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 5px 10px; border: 1px solid #e6eaf1; border-radius: 8px; background: #fff; }
+.category-color-picker input { width: 42px; height: 32px; padding: 2px; border: 0; background: transparent; cursor: pointer; }
+.category-color-picker span { font-size: 13px; font-weight: 700; }
+.movement-category { display: inline-flex; align-items: center; gap: 5px; font-weight: 650; }
+.movement-category > span { font-size: 13px; }
 
 .modal-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 18px; background: #18243a70; backdrop-filter: blur(3px); }
 .modal-card { width: min(100%, 470px); max-height: min(90vh, 760px); overflow-y: auto; padding: 18px; border: 1px solid #e9edf4; border-radius: 13px; background: #fff; box-shadow: 0 20px 70px #16203b45; animation: modal-in .16s ease-out; }
@@ -603,6 +613,7 @@ h1 { font-size: 32px; }
 .other-goal-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .other-goal-card { padding: 15px; border: 1px solid #edf0f5; border-radius: 9px; }
 .other-goal-card > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.other-goal-actions { display: flex; align-items: center; gap: 12px; }
 .other-goal-card b { color: #3e4c64; font-size: 14px; overflow-wrap: anywhere; }
 .other-goal-card p { margin: 10px 0 0; color: #65728a; font-size: 12px; }
 .other-goal-card small { display: block; margin-top: 7px; color: #8994a6; font-size: 11px; }

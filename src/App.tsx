@@ -6,6 +6,7 @@ import {
   calculateMonth,
   calculateThreeMonthReserveTarget,
   formatMoney,
+  getCategoryStyle,
   getWeddingProgress,
   initialData,
   isAppData,
@@ -15,7 +16,8 @@ import {
   saveAppData,
   STORAGE_KEY
 } from "./finance";
-import type { Account, AppData, Card, DataConfidence, Entry, EntryStatus, FinancialGoal, FinancialNotification, FinancialScope, GoalAllocation, RecurringBill } from "./finance";
+import { categoryIcons } from "./finance";
+import type { Account, AppData, Card, CategoryStyle, DataConfidence, Entry, EntryStatus, FinancialGoal, FinancialNotification, FinancialScope, GoalAllocation, RecurringBill } from "./finance";
 import { changePassword, fetchDocument, fetchNotifications, fetchPushEndpoints, fetchPushPublicKey, generateFinancialInsights, login, logout, markNotificationRead, removePushSubscription, saveDocument, savePushSubscription, serverMode, ServerError } from "./serverStorage";
 
 type Page = "overview" | "entries" | "accounts" | "cards" | "goals" | "projection" | "couple" | "categories";
@@ -540,7 +542,7 @@ function App() {
             </div>
           </div>
           {page === "overview" && <Dashboard data={data} month={month} onNavigate={setPage} onAdd={() => setEntryModal(emptyEntry())} />}
-          {page === "entries" && <EntriesPage entries={monthEntries} month={month} search={search} onSearch={setSearch} scope={entryScope} onScopeChange={setEntryScope} onEdit={setEntryModal} onDelete={deleteEntry} onToggle={toggleEntryStatus} onAdd={() => setEntryModal(emptyEntry(entryScope))} />}
+          {page === "entries" && <EntriesPage entries={monthEntries} month={month} search={search} categoryStyles={data.categoryStyles} onSearch={setSearch} scope={entryScope} onScopeChange={setEntryScope} onEdit={setEntryModal} onDelete={deleteEntry} onToggle={toggleEntryStatus} onAdd={() => setEntryModal(emptyEntry(entryScope))} />}
           {page === "accounts" && <AccountsPage data={data} onAdd={() => setAccountModal(null)} onEdit={setAccountModal} onSaveRecurringBill={saveRecurringBill} onDeleteRecurringBill={deleteRecurringBill} onTargetChange={(reserveTargetCents) => updateData((current) => ({ ...current, reserveTargetCents }))} onDelete={(account) => {
             if (!window.confirm(`Excluir a conta "${account.name}"?`)) return;
             updateData((current) => ({ ...current, accounts: current.accounts.filter((item) => item.id !== account.id) }));
@@ -552,7 +554,15 @@ function App() {
           {page === "goals" && <GoalsPage data={data} month={month} onSave={(goals, confirmed) => updateData((current) => ({ ...current, goals, weddingAmountConfirmed: confirmed }))} />}
           {page === "projection" && <ProjectionPage entries={data.entries} month={month} />}
           {page === "couple" && <CouplePlanner plan={{ ...initialData.couple!, ...data.couple }} onChange={(couple) => updateData((current) => ({ ...current, couple }))} />}
-          {page === "categories" && <CategoriesPage categories={data.categories} onSave={(categories) => updateData((current) => ({ ...current, categories }))} />}
+          {page === "categories" && <CategoriesPage categories={data.categories} categoryStyles={data.categoryStyles} onSave={(categories, categoryStyles, rename) => updateData((current) => ({
+            ...current,
+            categories,
+            categoryStyles,
+            ...(rename ? {
+              entries: current.entries.map((entry) => entry.category === rename.from ? { ...entry, category: rename.to } : entry),
+              recurringBills: current.recurringBills.map((bill) => bill.category === rename.from ? { ...bill, category: rename.to } : bill)
+            } : {})
+          }))} />}
         </div>
       </main>
       {entryModal && <EntryDialog entry={entryModal} categories={data.categories} recurringBills={data.recurringBills} goals={data.goals} accounts={[...data.accounts.map((account) => account.name), ...data.cards.map((card) => card.name), "A confirmar"]} onClose={() => setEntryModal(null)} onSave={saveEntry} />}
@@ -762,8 +772,8 @@ function previousMonths(month: string, count: number) {
   });
 }
 
-function EntriesPage({ entries, month, search, onSearch, scope, onScopeChange, onEdit, onDelete, onToggle, onAdd }: {
-  entries: Entry[]; month: string; search: string; onSearch: (value: string) => void;
+function EntriesPage({ entries, month, search, categoryStyles, onSearch, scope, onScopeChange, onEdit, onDelete, onToggle, onAdd }: {
+  entries: Entry[]; month: string; search: string; categoryStyles: Record<string, CategoryStyle>; onSearch: (value: string) => void;
   scope: FinancialScope; onScopeChange: (scope: FinancialScope) => void;
   onEdit: (entry: Entry) => void; onDelete: (entry: Entry) => void; onToggle: (entry: Entry) => void; onAdd: () => void;
 }) {
@@ -784,7 +794,7 @@ function EntriesPage({ entries, month, search, onSearch, scope, onScopeChange, o
         <time dateTime={entry.date}>{shortDate(entry.date)}</time>
       </div>
       <div className="movement-row-title"><span className={`entry-type ${entry.kind}`}>{entry.kind === "income" ? "↓" : "↑"}</span><b>{entry.description}</b></div>
-      <div className="movement-row-details"><span>{entry.category}</span><span>{entry.account}</span></div>
+      <div className="movement-row-details"><span className="movement-category" style={{ color: getCategoryStyle(entry.category, categoryStyles).color }}><span aria-hidden="true">{getCategoryStyle(entry.category, categoryStyles).icon}</span>{entry.category}</span><span>{entry.account}</span></div>
       {entry.note && <p className="movement-note"><b>Observação:</b> {entry.note}</p>}
       <div className="movement-row-footer"><span className={`confidence-pill ${entry.confidence}`}>{confidenceLabels[entry.confidence]}</span><button className={`status-pill ${entry.status}`} onClick={() => onToggle(entry)} title="Clique para alternar o status">{entry.status === "settled" ? entry.kind === "income" ? "Recebido" : "Pago" : "Previsto"}</button><div className="row-actions"><button title="Editar" aria-label={`Editar ${entry.description}`} onClick={() => onEdit(entry)}>✎</button><button title="Excluir" aria-label={`Excluir ${entry.description}`} onClick={() => onDelete(entry)}>×</button></div></div>
     </article>
@@ -895,6 +905,7 @@ function GoalsPage({ data, month, onSave }: { data: AppData; month: string; onSa
   const [newGoalCurrent, setNewGoalCurrent] = useState("");
   const [newGoalContribution, setNewGoalContribution] = useState("");
   const [newGoalDate, setNewGoalDate] = useState("");
+  const [editingGoal, setEditingGoal] = useState<FinancialGoal | null>(null);
   const [insight, setInsight] = useState("");
   const [insightError, setInsightError] = useState("");
   const [generatingInsight, setGeneratingInsight] = useState(false);
@@ -1081,14 +1092,63 @@ function GoalsPage({ data, month, onSave }: { data: AppData; month: string; onSa
           setGoals(updatedGoals);
           onSave(updatedGoals, weddingConfirmed);
         };
-        return <article className="other-goal-card" key={goal.id}><div><b>{goal.name}</b><button className="delete-link" onClick={() => removeGoal(goal.id)}>Remover</button></div><p>{formatMoney(goal.currentCents)} de {formatMoney(goal.targetCents)}</p><div className="progress-track"><div style={{ width: `${percent}%` }} /></div><small>{percent.toFixed(0)}% · aporte de {formatMoney(goal.monthlyContributionCents)}/mês{goal.targetDate ? ` · prazo ${shortDate(goal.targetDate)}` : ""}</small><div className="other-goal-suggestion">{suggestion.requiredMonthlyCents !== null
+        return <article className="other-goal-card" key={goal.id}><div><b>{goal.name}</b><div className="other-goal-actions"><button className="text-button" onClick={() => setEditingGoal(goal)}>Editar</button><button className="delete-link" onClick={() => removeGoal(goal.id)}>Remover</button></div></div><p>{formatMoney(goal.currentCents)} de {formatMoney(goal.targetCents)}</p><div className="progress-track"><div style={{ width: `${percent}%` }} /></div><small>{percent.toFixed(0)}% · aporte de {formatMoney(goal.monthlyContributionCents)}/mês{goal.targetDate ? ` · prazo ${shortDate(goal.targetDate)}` : ""}</small><div className="other-goal-suggestion">{suggestion.requiredMonthlyCents !== null
           ? <><span>Sugestão: {formatMoney(suggestion.requiredMonthlyCents)}/mês{suggestion.projectedMonths !== null ? ` · aporte atual: cerca de ${suggestion.projectedMonths} ${suggestion.projectedMonths === 1 ? "mês" : "meses"}` : ""}{suggestion.onTrack ? " · no ritmo" : ""}</span>{suggestion.requiredMonthlyCents > 0 && <button className="text-button" onClick={applySuggestion}>Usar sugestão</button>}</>
           : suggestion.projectedMonths !== null
             ? <span>Com este aporte: cerca de {suggestion.projectedMonths} {suggestion.projectedMonths === 1 ? "mês" : "meses"}, sem rendimentos.</span>
             : <span>Informe um prazo para calcular o aporte mensal sugerido.</span>}</div></article>;
       })}</div> : !showNewGoal && <EmptyState title="Nenhuma outra meta" detail="Adicione uma meta para acompanhar objetivos financeiros diferentes." />}
+      {editingGoal && <GoalEditDialog goal={editingGoal} onClose={() => setEditingGoal(null)} onSave={(updatedGoal) => {
+        const updatedGoals = goals.map((goal) => goal.id === updatedGoal.id ? updatedGoal : goal);
+        setGoals(updatedGoals);
+        onSave(updatedGoals, weddingConfirmed);
+        setEditingGoal(null);
+        setError("");
+      }} />}
     </section>
   </div>;
+}
+
+function GoalEditDialog({ goal, onClose, onSave }: {
+  goal: FinancialGoal;
+  onClose: () => void;
+  onSave: (goal: FinancialGoal) => void;
+}) {
+  const [name, setName] = useState(goal.name);
+  const [target, setTarget] = useState((goal.targetCents / 100).toFixed(2).replace(".", ","));
+  const [current, setCurrent] = useState((goal.currentCents / 100).toFixed(2).replace(".", ","));
+  const [contribution, setContribution] = useState((goal.monthlyContributionCents / 100).toFixed(2).replace(".", ","));
+  const [targetDate, setTargetDate] = useState(goal.targetDate);
+  const [error, setError] = useState("");
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const targetCents = parseMoneyToCents(target);
+    const currentCents = parseMoneyToCents(current);
+    const monthlyContributionCents = parseMoneyToCents(contribution);
+    if (!name.trim() || targetCents === null || targetCents <= 0 ||
+        currentCents === null || currentCents < 0 ||
+        monthlyContributionCents === null || monthlyContributionCents < 0) {
+      setError("Informe um nome e valores válidos. O valor-alvo deve ser maior que zero.");
+      return;
+    }
+    onSave({ ...goal, name: name.trim(), targetCents, currentCents, monthlyContributionCents, targetDate });
+  };
+  return <Modal title={`Editar meta: ${goal.name}`} onClose={onClose}>
+    <form className="dialog-form" onSubmit={submit}>
+      <label className="field"><span>Nome da meta</span><input autoFocus value={name} onChange={(event) => setName(event.target.value)} required /></label>
+      <div className="form-two">
+        <label className="field"><span>Valor-alvo</span><div className="money-input"><span>R$</span><input value={target} onChange={(event) => setTarget(event.target.value)} inputMode="decimal" required /></div></label>
+        <label className="field"><span>Já acumulado</span><div className="money-input"><span>R$</span><input value={current} onChange={(event) => setCurrent(event.target.value)} inputMode="decimal" required /></div></label>
+      </div>
+      <div className="form-two">
+        <label className="field"><span>Aporte mensal planejado</span><div className="money-input"><span>R$</span><input value={contribution} onChange={(event) => setContribution(event.target.value)} inputMode="decimal" required /></div></label>
+        <label className="field"><span>Prazo</span><input type="date" value={targetDate} onChange={(event) => setTargetDate(event.target.value)} /></label>
+      </div>
+      <p className="field-hint">A alteração atualiza esta meta e suas projeções. Não altera saldo de conta nem movimenta dinheiro.</p>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="dialog-actions"><button type="button" className="button button-ghost" onClick={onClose}>Cancelar</button><button className="button button-primary">Salvar alterações</button></div>
+    </form>
+  </Modal>;
 }
 
 function ProjectionPage({ entries, month }: { entries: Entry[]; month: string }) {
@@ -1149,26 +1209,88 @@ function CouplePlanner({ plan, onChange }: { plan: NonNullable<AppData["couple"]
   </div>;
 }
 
-function CategoriesPage({ categories, onSave }: { categories: string[]; onSave: (categories: string[]) => void }) {
+function CategoriesPage({ categories, categoryStyles, onSave }: {
+  categories: string[];
+  categoryStyles: Record<string, CategoryStyle>;
+  onSave: (
+    categories: string[],
+    styles: Record<string, CategoryStyle>,
+    rename?: { from: string; to: string }
+  ) => void;
+}) {
   const [newCategory, setNewCategory] = useState("");
   const [error, setError] = useState("");
+  const [editingCategory, setEditingCategory] = useState<string | null>(null);
   const add = (event: FormEvent) => {
     event.preventDefault();
     const name = newCategory.trim();
     if (!name) { setError("Informe o nome da categoria."); return; }
     if (categories.some((category) => category.toLowerCase() === name.toLowerCase())) { setError("Essa categoria já existe."); return; }
-    onSave([...categories, name]);
+    onSave([...categories, name], { ...categoryStyles, [name]: getCategoryStyle(name, categoryStyles) });
     setNewCategory("");
     setError("");
   };
   return <div className="content-stack"><section className="panel"><div className="panel-heading"><div><h3>Categorias de movimentação</h3><p>As categorias em uso podem ser removidas; históricos existentes preservam seus nomes.</p></div></div>
     <form className="add-category-form" onSubmit={add}><input value={newCategory} onChange={(event) => { setNewCategory(event.target.value); setError(""); }} placeholder="Nome da categoria" required /><button className="button button-primary button-small">Adicionar categoria</button></form>
     {error && <p className="form-error">{error}</p>}
-    <div className="category-list">{categories.map((category) => <div className="category-row" key={category}><span className="category-color" /><b>{category}</b><span className="category-default">{["Salário", "Outros", "Moradia"].includes(category) ? "Padrão" : "Personalizada"}</span><button className="row-actions" title={`Remover ${category}`} onClick={() => {
-      if (!window.confirm(`Remover a categoria "${category}"? Movimentações existentes manterão o texto.`)) return;
-      onSave(categories.filter((item) => item !== category));
-    }}>×</button></div>)}</div>
-  </section></div>;
+    <div className="category-list">{categories.map((category) => {
+      const style = getCategoryStyle(category, categoryStyles);
+      return <div className="category-row" key={category}>
+        <span className="category-icon" style={{ color: style.color, backgroundColor: `${style.color}18` }} aria-hidden="true">{style.icon}</span>
+        <b>{category}</b>
+        <span className="category-default">{["Salário", "Outros", "Moradia"].includes(category) ? "Padrão" : "Personalizada"}</span>
+        <button className="category-edit-button" type="button" title={`Editar ${category}`} aria-label={`Editar ${category}`} onClick={() => setEditingCategory(category)}>✎</button>
+        <button className="category-delete-button" type="button" title={`Remover ${category}`} aria-label={`Remover ${category}`} onClick={() => {
+          if (!window.confirm(`Remover a categoria "${category}"? Movimentações existentes manterão o texto.`)) return;
+          const nextStyles = { ...categoryStyles };
+          delete nextStyles[category];
+          onSave(categories.filter((item) => item !== category), nextStyles);
+        }}>×</button>
+      </div>;
+    })}</div>
+  </section>
+  {editingCategory && <CategoryEditDialog category={editingCategory} style={getCategoryStyle(editingCategory, categoryStyles)} categories={categories} onClose={() => setEditingCategory(null)} onSave={(name, nextStyle) => {
+    const renamed = name !== editingCategory;
+    const nextStyles = { ...categoryStyles };
+    delete nextStyles[editingCategory];
+    nextStyles[name] = nextStyle;
+    onSave(renamed ? categories.map((item) => item === editingCategory ? name : item) : categories, nextStyles, renamed ? { from: editingCategory, to: name } : undefined);
+    setEditingCategory(null);
+    setError("");
+  }} />}
+  </div>;
+}
+
+function CategoryEditDialog({ category, style, categories, onClose, onSave }: {
+  category: string;
+  style: CategoryStyle;
+  categories: string[];
+  onClose: () => void;
+  onSave: (name: string, style: CategoryStyle) => void;
+}) {
+  const [name, setName] = useState(category);
+  const [icon, setIcon] = useState(style.icon);
+  const [color, setColor] = useState(style.color);
+  const [error, setError] = useState("");
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const normalizedName = name.trim();
+    if (!normalizedName) { setError("Informe o nome da categoria."); return; }
+    if (categories.some((item) => item !== category && item.toLowerCase() === normalizedName.toLowerCase())) {
+      setError("Já existe uma categoria com esse nome.");
+      return;
+    }
+    onSave(normalizedName, { icon, color });
+  };
+  return <Modal title={`Editar categoria: ${category}`} onClose={onClose}>
+    <form className="dialog-form" onSubmit={submit}>
+      <label className="field"><span>Nome da categoria</span><input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={100} required /></label>
+      <label className="field"><span>Ícone</span><select className="category-icon-select" value={icon} onChange={(event) => setIcon(event.target.value)}>{categoryIcons.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+      <label className="field"><span>Cor da categoria</span><div className="category-color-picker"><input type="color" value={color} onChange={(event) => setColor(event.target.value)} /><span style={{ color }}>{color.toUpperCase()}</span></div></label>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="dialog-actions"><button type="button" className="button button-ghost" onClick={onClose}>Cancelar</button><button className="button button-primary">Salvar categoria</button></div>
+    </form>
+  </Modal>;
 }
 
 function EntryDialog({ entry, categories, accounts, recurringBills, goals, onClose, onSave }: {
