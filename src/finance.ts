@@ -42,9 +42,18 @@ export interface Card {
   name: string;
   institution: string;
   limitCents: number | null;
+  usedLimitCents?: number | null;
   closingDay: number | null;
   dueDay: number | null;
   owner: string;
+}
+
+export interface CouplePlan {
+  incomeOne: string;
+  incomeTwo: string;
+  essentials: string;
+  saving: string;
+  leisure: string;
 }
 
 export interface AppData {
@@ -54,6 +63,7 @@ export interface AppData {
   cards: Card[];
   categories: string[];
   weddingAmountConfirmed: boolean;
+  couple?: CouplePlan;
 }
 
 export const STORAGE_KEY = "acsale.v1";
@@ -66,7 +76,8 @@ export const initialData: AppData = {
   accounts: [],
   cards: [],
   categories: ["Salário", "Renda extra", "Décimo terceiro", "Moradia", "Alimentação", "Transporte", "Saúde", "Educação", "Cartão de crédito", "Assinaturas", "Casamento", "Celular", "Seguro do carro", "Outros"],
-  weddingAmountConfirmed: false
+  weddingAmountConfirmed: false,
+  couple: { incomeOne: "", incomeTwo: "", essentials: "", saving: "", leisure: "" }
 };
 
 export function parseMoneyToCents(value: string): number | null {
@@ -179,7 +190,8 @@ export function isAppData(value: unknown): value is AppData {
     Array.isArray(candidate.accounts) && candidate.accounts.every(isAccount) &&
     Array.isArray(candidate.cards) && candidate.cards.every(isCard) &&
     Array.isArray(candidate.categories) && candidate.categories.every((category) => typeof category === "string") &&
-    typeof candidate.weddingAmountConfirmed === "boolean";
+    typeof candidate.weddingAmountConfirmed === "boolean" &&
+    (candidate.couple === undefined || isCouplePlan(candidate.couple));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -223,7 +235,14 @@ function isCard(value: unknown): value is Card {
   if (!isRecord(value)) return false;
   return isText(value.id) && isText(value.name) && isText(value.institution) &&
     (value.limitCents === null || isCents(value.limitCents)) &&
+    (value.usedLimitCents === undefined || value.usedLimitCents === null || (isCents(value.usedLimitCents) && value.usedLimitCents >= 0)) &&
     (value.closingDay === null || (Number.isInteger(value.closingDay) && Number(value.closingDay) >= 1 && Number(value.closingDay) <= 31)) &&
     (value.dueDay === null || (Number.isInteger(value.dueDay) && Number(value.dueDay) >= 1 && Number(value.dueDay) <= 31)) &&
     isText(value.owner);
+}
+
+function isCouplePlan(value: unknown): value is CouplePlan {
+  if (!isRecord(value)) return false;
+  return isText(value.incomeOne) && isText(value.incomeTwo) && isText(value.essentials) &&
+    isText(value.saving) && isText(value.leisure);
 }

@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
   calculateAccountBalance,
   calculateMonth,
-  detectReconciliationIssues,
   formatMoney,
   getWeddingProgress,
   initialData,
@@ -13,10 +12,10 @@ import {
   saveAppData,
   STORAGE_KEY
 } from "./finance";
-import type { Account, AppData, Card, DataConfidence, Entry, EntryStatus, FinancialGoal } from "./finance";
-import { fetchDocument, login, logout, saveDocument, serverMode, ServerError } from "./serverStorage";
+import type { Account, AppData, Card, DataConfidence, Entry, EntryStatus, FinancialGoal, FinancialScope } from "./finance";
+import { changePassword, fetchDocument, login, logout, saveDocument, serverMode, ServerError } from "./serverStorage";
 
-type Page = "overview" | "entries" | "accounts" | "cards" | "goals" | "projection" | "couple" | "reconciliation" | "categories";
+type Page = "overview" | "entries" | "accounts" | "cards" | "goals" | "projection" | "couple" | "categories";
 
 const navigation: { id: Page; label: string; icon: string; group: string }[] = [
   { id: "overview", label: "Visão geral", icon: "◫", group: "VISÃO GERAL" },
@@ -26,7 +25,6 @@ const navigation: { id: Page; label: string; icon: string; group: string }[] = [
   { id: "goals", label: "Metas financeiras", icon: "◎", group: "PLANEJAMENTO" },
   { id: "projection", label: "Projeções", icon: "⌁", group: "PLANEJAMENTO" },
   { id: "couple", label: "Planejamento do casal", icon: "♡", group: "VIDA A DOIS" },
-  { id: "reconciliation", label: "Conciliação", icon: "✓", group: "SISTEMA" },
   { id: "categories", label: "Categorias", icon: "☷", group: "SISTEMA" }
 ];
 
@@ -36,6 +34,12 @@ const confidenceLabels: Record<DataConfidence, string> = {
   pending: "Pendente",
   historical: "Histórico",
   simulated: "Simulado"
+};
+
+const scopeLabels: Record<FinancialScope, string> = {
+  personal: "Minhas",
+  partner: "Acsa",
+  shared: "Juntos"
 };
 
 function localDateString(date = new Date()) {
@@ -72,7 +76,7 @@ function downloadData(data: AppData) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const emptyEntry = (): Entry => ({
+const emptyEntry = (scope: FinancialScope = "personal"): Entry => ({
   id: crypto.randomUUID(),
   date: localDateString(),
   kind: "expense",
@@ -82,7 +86,7 @@ const emptyEntry = (): Entry => ({
   account: "A confirmar",
   status: "planned",
   confidence: "confirmed",
-  scope: "personal",
+  scope,
   note: ""
 });
 
@@ -102,25 +106,69 @@ function App() {
   const [storageError, setStorageError] = useState("");
   const [page, setPage] = useState<Page>("overview");
   const [month, setMonth] = useState(localMonthString);
+  const [entryScope, setEntryScope] = useState<FinancialScope>("personal");
   const [entryModal, setEntryModal] = useState<Entry | null>(null);
   const [accountModal, setAccountModal] = useState<Account | null | undefined>(undefined);
   const [cardModal, setCardModal] = useState<Card | null | undefined>(undefined);
+  const [passwordModal, setPasswordModal] = useState(false);
   const [search, setSearch] = useState("");
   const [mobileMenu, setMobileMenu] = useState(false);
   const [toast, setToast] = useState("");
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [version, setVersion] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveRetry, setSaveRetry] = useState(0);
   const [reloadCounter, setReloadCounter] = useState(0);
+  const dataRef = useRef<AppData | null>(null);
+  const versionRef = useRef(0);
+  const savingRef = useRef(false);
+  dataRef.current = data;
+  versionRef.current = version;
+
+  const persistServerData = useCallback(async () => {
+    if (savingRef.current || !dataRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      let snapshot = dataRef.current;
+      let nextVersion = versionRef.current;
+      while (snapshot) {
+        nextVersion = await saveDocument(snapshot, nextVersion);
+        versionRef.current = nextVersion;
+        setVersion(nextVersion);
+        if (dataRef.current === snapshot) {
+          setDirty(false);
+          setStorageError("");
+          setToast("Dados salvos no servidor.");
+          break;
+        }
+        snapshot = dataRef.current;
+      }
+    } catch (error) {
+      setStorageError(error instanceof Error ? error.message : "Não foi possível salvar. Suas alterações permanecem nesta tela.");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (serverMode) {
       let active = true;
       fetchDocument().then((document) => {
         if (!active) return;
-        setData(document.data ?? structuredClone(initialData));
+        const loadedData = document.data
+          ? {
+              ...structuredClone(initialData),
+              ...document.data,
+              cards: document.data.cards.map((card) => ({ usedLimitCents: null, ...card })),
+              couple: { ...initialData.couple!, ...document.data.couple }
+            }
+          : structuredClone(initialData);
+        dataRef.current = loadedData;
+        versionRef.current = document.version;
+        setData(loadedData);
         setVersion(document.version);
         setNeedsLogin(false);
         setStorageError("");
@@ -132,7 +180,9 @@ function App() {
       return () => { active = false; };
     }
     try {
-      setData(loadAppData(window.localStorage));
+      const loadedData = loadAppData(window.localStorage);
+      dataRef.current = loadedData;
+      setData(loadedData);
     } catch (error) {
       setStorageError(error instanceof Error ? error.message : "Não foi possível carregar os dados locais.");
     }
@@ -149,11 +199,17 @@ function App() {
   }, [data]);
 
   useEffect(() => {
+    if (!serverMode || !dirty || !data) return;
+    const timer = window.setTimeout(() => void persistServerData(), 500);
+    return () => window.clearTimeout(timer);
+  }, [data, dirty, persistServerData, saveRetry]);
+
+  useEffect(() => {
     if (!serverMode || !dirty) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  }, [dirty, serverMode]);
 
   useEffect(() => {
     if (!toast) return;
@@ -162,7 +218,6 @@ function App() {
   }, [toast]);
 
   const pageInfo = navigation.find((item) => item.id === page)!;
-  const alerts = detectReconciliationIssues(data?.entries ?? []);
   const monthEntries = useMemo(() => {
     if (!data) return [];
     return data.entries
@@ -194,23 +249,13 @@ function App() {
   }
 
   const updateData = (updater: (current: AppData) => AppData) => {
-    setData((current) => current ? updater(current) : current);
+    setData((current) => {
+      if (!current) return current;
+      const updated = updater(current);
+      dataRef.current = updated;
+      return updated;
+    });
     if (serverMode) setDirty(true);
-  };
-
-  const persistServerData = async () => {
-    setSaving(true);
-    try {
-      const newVersion = await saveDocument(data, version);
-      setVersion(newVersion);
-      setDirty(false);
-      setStorageError("");
-      setToast("Dados salvos no servidor.");
-    } catch (error) {
-      setStorageError(error instanceof Error ? error.message : "Não foi possível salvar. Suas alterações permanecem nesta tela.");
-    } finally {
-      setSaving(false);
-    }
   };
 
   const importFile = async (file: File) => {
@@ -219,11 +264,10 @@ function App() {
       if (file.size > 2 * 1024 * 1024) throw new Error("O arquivo excede o limite de 2 MB.");
       const parsed: unknown = JSON.parse(await file.text());
       if (!isAppData(parsed)) throw new Error("Arquivo incompatível com o formato de dados do ACSALE.");
-      if (!window.confirm("Importar esta cópia? Os dados serão exibidos para revisão; clique em Salvar no servidor para concluir.")) return;
-      setData(parsed);
-      setDirty(true);
+      if (!window.confirm("Importar esta cópia? Os dados serão salvos automaticamente no servidor.")) return;
+      updateData(() => parsed);
       setStorageError("");
-      setToast("Cópia carregada. Revise e salve no servidor.");
+      setToast("Cópia carregada. Salvando automaticamente...");
     } catch (error) {
       setStorageError(error instanceof Error ? error.message : "Não foi possível importar o arquivo.");
     }
@@ -233,6 +277,7 @@ function App() {
     if (dirty && !window.confirm("Há alterações não salvas. Saindo agora, elas serão perdidas. Deseja continuar?")) return;
     try {
       await logout();
+      dataRef.current = null;
       setData(null);
       setDirty(false);
       setNeedsLogin(true);
@@ -250,13 +295,13 @@ function App() {
         : [entry, ...current.entries]
     }));
     setEntryModal(null);
-    setToast(serverMode ? "Movimentação alterada. Salve no servidor." : "Movimentação salva.");
+    setToast(serverMode ? "Movimentação salva automaticamente." : "Movimentação salva.");
   };
 
   const deleteEntry = (entry: Entry) => {
     if (!window.confirm(`Excluir "${entry.description}"? Esta ação não pode ser desfeita.`)) return;
     updateData((current) => ({ ...current, entries: current.entries.filter((item) => item.id !== entry.id) }));
-    setToast(serverMode ? "Movimentação excluída. Salve no servidor." : "Movimentação excluída.");
+    setToast(serverMode ? "Movimentação excluída e salva." : "Movimentação excluída.");
   };
 
   const toggleEntryStatus = (entry: Entry) => {
@@ -266,7 +311,7 @@ function App() {
         ? { ...item, status: item.status === "planned" ? "settled" : "planned" }
         : item)
     }));
-    setToast(serverMode ? "Status alterado. Salve no servidor." : entry.status === "planned" ? "Movimentação marcada como realizada." : "Movimentação voltou para prevista.");
+    setToast(serverMode ? "Status alterado e salvo." : entry.status === "planned" ? "Movimentação marcada como realizada." : "Movimentação voltou para prevista.");
   };
 
   const saveAccount = (account: Account) => {
@@ -277,7 +322,7 @@ function App() {
         : [...current.accounts, account]
     }));
     setAccountModal(undefined);
-    setToast(serverMode ? "Conta alterada. Salve no servidor." : "Conta salva.");
+    setToast(serverMode ? "Conta salva automaticamente." : "Conta salva.");
   };
 
   const saveCard = (card: Card) => {
@@ -288,7 +333,7 @@ function App() {
         : [...current.cards, card]
     }));
     setCardModal(undefined);
-    setToast(serverMode ? "Cartão alterado. Salve no servidor." : "Cartão salvo.");
+    setToast(serverMode ? "Cartão salvo automaticamente." : "Cartão salvo.");
   };
 
   return (
@@ -307,7 +352,6 @@ function App() {
               {navigation.filter((item) => item.group === group).map((item) => (
                 <button key={item.id} className={`nav-item ${page === item.id ? "nav-active" : ""}`} onClick={() => { setPage(item.id); setMobileMenu(false); }}>
                   <span className="nav-icon">{item.icon}</span><span>{item.label}</span>
-                  {item.id === "reconciliation" && detectReconciliationIssues(data.entries).length > 0 && <span className="nav-badge">{detectReconciliationIssues(data.entries).length}</span>}
                 </button>
               ))}
             </section>
@@ -316,6 +360,7 @@ function App() {
         <div className="sidebar-bottom">
           <div className="privacy-chip"><span>●</span><span>{serverMode ? "Sessão no servidor" : "Dados neste navegador"}</span></div>
           <div className="profile-button"><span className="profile-avatar">A</span><span><b>Perfil pessoal</b><small>{serverMode ? "Acesso autenticado" : "Modo local"}</small></span><span className="more">AC</span></div>
+          {serverMode && <button className="profile-action" onClick={() => setPasswordModal(true)}>Trocar senha</button>}
         </div>
       </aside>
 
@@ -323,26 +368,26 @@ function App() {
       <main className="main-area">
         <header className="topbar">
           <div className="topbar-left"><button className="mobile-menu icon-button" onClick={() => setMobileMenu(true)} aria-label="Abrir menu">☰</button><span className="breadcrumb">ACSALE <span>/</span> {pageInfo.label}</span></div>
-          <div className="topbar-actions"><div className="save-status"><span>●</span> {serverMode ? dirty ? "Alterações não salvas" : version ? "Salvo no servidor" : "Banco vazio" : "Salvo localmente"}</div><div className="notification-wrap"><button className="icon-button notification-button" title="Central de alertas" aria-label="Abrir central de alertas" aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen((open) => !open)}>♧{alerts.length > 0 && <i />}</button>{notificationsOpen && <div className="notification-popover"><div className="notification-heading"><b>Central de alertas</b><button onClick={() => setNotificationsOpen(false)} aria-label="Fechar alertas">×</button></div>{alerts.length ? alerts.map((alert) => <button className="notification-item" key={alert.id} onClick={() => { setPage("reconciliation"); setNotificationsOpen(false); }}><span className={alert.severity === "warning" ? "notification-warning" : "notification-info"}>{alert.severity === "warning" ? "!" : "i"}</span><span><b>{alert.title}</b><small>{alert.detail}</small></span></button>) : <p className="notification-empty">Nenhum alerta no momento.</p>}</div>}</div><span className="top-avatar">A</span></div>
+          <div className="topbar-actions"><div className="save-status"><span>●</span> {serverMode ? (saving ? "Salvando..." : dirty ? "Salvando alterações..." : version ? "Salvo no servidor" : "Banco vazio") : "Salvo localmente"}</div><span className="top-avatar">A</span></div>
         </header>
         {storageError && <div className="storage-warning" role="alert"><strong>Problema de persistência</strong><span>{storageError}</span></div>}
         <div className="storage-toolbar">
           <button className="button button-outline button-small" onClick={() => downloadData(data)}>Exportar cópia</button>
           {serverMode && version === 0 && <label className="button button-outline button-small file-button">Importar cópia<input type="file" accept=".json,application/json" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void importFile(file); }} /></label>}
-          {serverMode && <button className="button button-primary button-small" disabled={!dirty || saving} onClick={() => void persistServerData()}>{saving ? "Salvando..." : "Salvar no servidor"}</button>}
+          {serverMode && dirty && storageError && <button className="button button-outline button-small" disabled={saving} onClick={() => setSaveRetry((value) => value + 1)}>{saving ? "Salvando..." : "Tentar salvar novamente"}</button>}
           {serverMode && <button className="button button-ghost button-small" onClick={() => void endSession()}>Sair</button>}
-          {serverMode && dirty && <span className="unsaved-label">Alterações não salvas no servidor</span>}
+          {serverMode && dirty && !storageError && <span className="unsaved-label">Salvamento automático em andamento</span>}
         </div>
         <div className="page-content">
           <div className="page-heading">
             <div><p className="eyebrow">{pageInfo.group}</p><h1>{pageInfo.label}</h1><p className="page-subtitle">{pageSubtitle(page)}</p></div>
             <div className="heading-actions">
               <label className="month-picker"><span>Período</span><input type="month" value={month} onChange={(event) => setMonth(event.target.value)} /></label>
-              <button className="button button-primary" onClick={() => setEntryModal(emptyEntry())}><span className="plus">+</span> Nova movimentação</button>
+              <button className="button button-primary" onClick={() => setEntryModal(emptyEntry(page === "entries" ? entryScope : "personal"))}><span className="plus">+</span> Nova movimentação</button>
             </div>
           </div>
           {page === "overview" && <Dashboard data={data} month={month} onNavigate={setPage} onAdd={() => setEntryModal(emptyEntry())} />}
-          {page === "entries" && <EntriesPage entries={monthEntries} month={month} search={search} onSearch={setSearch} onEdit={setEntryModal} onDelete={deleteEntry} onToggle={toggleEntryStatus} onAdd={() => setEntryModal(emptyEntry())} />}
+          {page === "entries" && <EntriesPage entries={monthEntries} month={month} search={search} onSearch={setSearch} scope={entryScope} onScopeChange={setEntryScope} onEdit={setEntryModal} onDelete={deleteEntry} onToggle={toggleEntryStatus} onAdd={() => setEntryModal(emptyEntry(entryScope))} />}
           {page === "accounts" && <AccountsPage data={data} onAdd={() => setAccountModal(null)} onEdit={setAccountModal} onDelete={(account) => {
             if (!window.confirm(`Excluir a conta "${account.name}"?`)) return;
             updateData((current) => ({ ...current, accounts: current.accounts.filter((item) => item.id !== account.id) }));
@@ -353,14 +398,18 @@ function App() {
           }} />}
           {page === "goals" && <GoalsPage data={data} onSave={(goals, confirmed) => updateData((current) => ({ ...current, goals, weddingAmountConfirmed: confirmed }))} />}
           {page === "projection" && <ProjectionPage entries={data.entries} month={month} />}
-          {page === "couple" && <CouplePlanner />}
-          {page === "reconciliation" && <ReconciliationPage entries={data.entries} onNavigate={setPage} />}
+          {page === "couple" && <CouplePlanner plan={{ ...initialData.couple!, ...data.couple }} onChange={(couple) => updateData((current) => ({ ...current, couple }))} />}
           {page === "categories" && <CategoriesPage categories={data.categories} onSave={(categories) => updateData((current) => ({ ...current, categories }))} />}
         </div>
       </main>
       {entryModal && <EntryDialog entry={entryModal} categories={data.categories} accounts={[...data.accounts.map((account) => account.name), ...data.cards.map((card) => card.name), "A confirmar"]} onClose={() => setEntryModal(null)} onSave={saveEntry} />}
       {accountModal !== undefined && <AccountDialog account={accountModal} onClose={() => setAccountModal(undefined)} onSave={saveAccount} />}
       {cardModal !== undefined && <CardDialog card={cardModal} onClose={() => setCardModal(undefined)} onSave={saveCard} />}
+      {passwordModal && <PasswordDialog onClose={() => setPasswordModal(false)} onSave={async (currentPassword, newPassword) => {
+        await changePassword(currentPassword, newPassword);
+        setPasswordModal(false);
+        setToast("Senha alterada com sucesso.");
+      }} />}
       {toast && <div className="toast" role="status"><span>✓</span>{toast}</div>}
       {saving && <div className="saving-overlay" role="status">Salvando no servidor...</div>}
     </div>
@@ -376,7 +425,6 @@ function pageSubtitle(page: Page) {
     goals: "Defina objetivos, acompanhe o progresso e ajuste seus aportes.",
     projection: "Explore cenários futuros sem confundir estimativas com valores realizados.",
     couple: "Simule o orçamento familiar e a divisão dos três potes.",
-    reconciliation: "Revise pendências e divergências antes de consolidar os números.",
     categories: "Organize os grupos usados nas suas movimentações."
   };
   return subtitles[page];
@@ -412,12 +460,55 @@ function LoginPage({ onLogin }: { onLogin: () => void }) {
   </div>;
 }
 
+function PasswordDialog({ onClose, onSave }: { onClose: () => void; onSave: (currentPassword: string, newPassword: string) => Promise<void> }) {
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const newPasswordLength = new TextEncoder().encode(newPassword).length;
+    if (newPasswordLength < 16 || newPasswordLength > 72) {
+      setError("A nova senha deve ter entre 16 e 72 bytes UTF-8.");
+      return;
+    }
+    if (newPassword !== confirmation) {
+      setError("A confirmação não corresponde à nova senha.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await onSave(currentPassword, newPassword);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Não foi possível alterar a senha.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <Modal title="Trocar senha" onClose={onClose}><form className="dialog-form" onSubmit={(event) => void submit(event)}>
+    <p className="field-hint">A nova senha precisa ter de 16 a 72 bytes. Esta opção exige que você saiba sua senha atual.</p>
+    <label className="field"><span>Senha atual</span><input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
+    <label className="field"><span>Nova senha</span><input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
+    <label className="field"><span>Confirme a nova senha</span><input type="password" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} required /></label>
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <div className="dialog-actions"><button type="button" className="button button-ghost" onClick={onClose}>Cancelar</button><button className="button button-primary" disabled={busy}>{busy ? "Alterando..." : "Alterar senha"}</button></div>
+  </form></Modal>;
+}
+
 function Dashboard({ data, month, onNavigate, onAdd }: { data: AppData; month: string; onNavigate: (page: Page) => void; onAdd: () => void }) {
   const totals = calculateMonth(data.entries, month);
+  const knownBalances = data.accounts
+    .map((account) => calculateAccountBalance(account, data.entries))
+    .filter((balance): balance is number => balance !== null);
+  const availableBalance = knownBalances.length ? knownBalances.reduce((sum, balance) => sum + balance, 0) : null;
+  const balanceDetail = data.accounts.length
+    ? `${knownBalances.length} de ${data.accounts.length} conta(s) com saldo informado`
+    : "Cadastre uma conta e informe seu saldo-base";
   const goal = data.goals.find((item) => item.id === "wedding")!;
   const wedding = getWeddingProgress(goal, data.weddingAmountConfirmed);
   const upcoming = data.entries.filter((entry) => entry.date.startsWith(month) && entry.status === "planned").sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5);
-  const issues = detectReconciliationIssues(data.entries);
   const monthlyBars = previousMonths(month, 6).map((key) => ({ month: key, ...calculateMonth(data.entries, key) }));
   const maxBar = Math.max(1, ...monthlyBars.flatMap((item) => [item.settledIncome + item.plannedIncome, item.settledExpense + item.plannedExpense]));
 
@@ -425,14 +516,14 @@ function Dashboard({ data, month, onNavigate, onAdd }: { data: AppData; month: s
     <div className="dashboard-grid">
       <section className="welcome-card">
         <div className="welcome-copy"><div className="welcome-tag"><span>✦</span> SEU RESUMO FINANCEIRO</div><h2>Organize hoje.<br /><em>Planeje com confiança.</em></h2><p>Valores previstos e saldos conhecidos ficam separados para você tomar decisões com clareza.</p><button className="button button-light" onClick={onAdd}>Registrar movimentação <span>→</span></button></div>
-        <div className="welcome-art" aria-hidden="true"><div className="orbit orbit-one" /><div className="orbit orbit-two" /><div className="art-card"><span>Saldo conciliado</span><b>{data.accounts.length && data.accounts.every((item) => calculateAccountBalance(item, data.entries) !== null) ? formatMoney(data.accounts.reduce((sum, account) => sum + (calculateAccountBalance(account, data.entries) ?? 0), 0)) : "A informar"}</b><small><i /> {serverMode ? "armazenamento no servidor" : "armazenado neste navegador"}</small></div><div className="art-dot dot-one" /><div className="art-dot dot-two" /></div>
+        <div className="welcome-art" aria-hidden="true"><div className="orbit orbit-one" /><div className="orbit orbit-two" /><div className="art-card"><span>Saldo informado</span><b>{availableBalance === null ? "A informar" : formatMoney(availableBalance)}</b><small><i /> {serverMode ? "armazenamento no servidor" : "armazenado neste navegador"}</small></div><div className="art-dot dot-one" /><div className="art-dot dot-two" /></div>
       </section>
 
       <section className="metric-grid">
         <MetricCard title="Receitas realizadas" value={formatMoney(totals.settledIncome)} detail={`${formatMoney(totals.plannedIncome)} previstas`} icon="↙" tone="green" />
         <MetricCard title="Despesas realizadas" value={formatMoney(totals.settledExpense)} detail={`${formatMoney(totals.plannedExpense)} previstas`} icon="↗" tone="coral" />
         <MetricCard title="Resultado realizado" value={formatMoney(totals.actualNet)} detail={`Projeção do mês ${formatMoney(totals.projectedNet)}`} icon="◈" tone={totals.actualNet >= 0 ? "blue" : "coral"} />
-        <MetricCard title="Saldo disponível" value="A conciliar" detail="Cadastre uma conta e saldo-base" icon="▣" tone="purple" />
+        <MetricCard title="Saldo disponível" value={availableBalance === null ? "A informar" : formatMoney(availableBalance)} detail={balanceDetail} icon="▣" tone="purple" />
       </section>
 
       <section className="panel chart-panel">
@@ -471,11 +562,9 @@ function Dashboard({ data, month, onNavigate, onAdd }: { data: AppData; month: s
 
       <section className="panel balance-panel">
         <div className="panel-heading"><div><h3>Visão de patrimônio</h3><p>Somente valores que você informar</p></div><span className="balance-icon">◒</span></div>
-        <div className="balance-unknown"><span>—</span><b>Saldo-base não cadastrado</b><small>Não presumimos seus saldos atuais.</small></div>
-        <button className="button button-outline full-button" onClick={() => onNavigate("accounts")}>Cadastrar contas</button>
+        <div className={`balance-unknown ${availableBalance !== null ? "balance-known" : ""}`}><span>{availableBalance === null ? "—" : formatMoney(availableBalance)}</span><b>{availableBalance === null ? data.accounts.length ? "Saldo-base não informado" : "Nenhuma conta cadastrada" : "Saldo total informado"}</b><small>{balanceDetail}</small></div>
+        <button className="button button-outline full-button" onClick={() => onNavigate("accounts")}>{data.accounts.length ? "Gerenciar contas" : "Cadastrar contas"}</button>
       </section>
-
-      {issues.length > 0 && <button className="reconciliation-callout" onClick={() => onNavigate("reconciliation")}><span className="callout-icon">!</span><span><b>{issues.length} ponto(s) para conciliar</b><small>Revise referências e lançamentos antes de confiar nos totais.</small></span><span className="callout-arrow">→</span></button>}
     </div>
   );
 }
@@ -492,20 +581,50 @@ function previousMonths(month: string, count: number) {
   });
 }
 
-function EntriesPage({ entries, month, search, onSearch, onEdit, onDelete, onToggle, onAdd }: {
+function EntriesPage({ entries, month, search, onSearch, scope, onScopeChange, onEdit, onDelete, onToggle, onAdd }: {
   entries: Entry[]; month: string; search: string; onSearch: (value: string) => void;
+  scope: FinancialScope; onScopeChange: (scope: FinancialScope) => void;
   onEdit: (entry: Entry) => void; onDelete: (entry: Entry) => void; onToggle: (entry: Entry) => void; onAdd: () => void;
 }) {
-  const total = calculateMonth(entries, month);
+  const [sortOrder, setSortOrder] = useState<"date-desc" | "date-asc" | "amount-desc" | "amount-asc">("date-desc");
+  const scopedEntries = entries.filter((entry) => entry.scope === scope);
+  const total = calculateMonth(scopedEntries, month);
+  const incomes = scopedEntries.filter((entry) => entry.kind === "income");
+  const expenses = scopedEntries.filter((entry) => entry.kind === "expense");
+  const sortEntries = (items: Entry[]) => [...items].sort((a, b) => {
+    if (sortOrder === "amount-desc") return b.amountCents - a.amountCents || b.date.localeCompare(a.date);
+    if (sortOrder === "amount-asc") return a.amountCents - b.amountCents || b.date.localeCompare(a.date);
+    return sortOrder === "date-desc" ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date);
+  });
+  const renderEntryList = (items: Entry[], emptyTitle: string) => items.length ? <div className="movement-list">{sortEntries(items).map((entry) => (
+    <article className="movement-row" key={entry.id}>
+      <div className="movement-row-heading">
+        <strong className={`movement-amount ${entry.kind === "income" ? "positive" : "negative"}`}>{entry.kind === "expense" ? "−" : "+"}{formatMoney(entry.amountCents)}</strong>
+        <time dateTime={entry.date}>{shortDate(entry.date)}</time>
+      </div>
+      <div className="movement-row-title"><span className={`entry-type ${entry.kind}`}>{entry.kind === "income" ? "↓" : "↑"}</span><b>{entry.description}</b></div>
+      <div className="movement-row-details"><span>{entry.category}</span><span>{entry.account}</span></div>
+      {entry.note && <p className="movement-note"><b>Observação:</b> {entry.note}</p>}
+      <div className="movement-row-footer"><span className={`confidence-pill ${entry.confidence}`}>{confidenceLabels[entry.confidence]}</span><button className={`status-pill ${entry.status}`} onClick={() => onToggle(entry)} title="Clique para alternar o status">{entry.status === "settled" ? entry.kind === "income" ? "Recebido" : "Pago" : "Previsto"}</button><div className="row-actions"><button title="Editar" aria-label={`Editar ${entry.description}`} onClick={() => onEdit(entry)}>✎</button><button title="Excluir" aria-label={`Excluir ${entry.description}`} onClick={() => onDelete(entry)}>×</button></div></div>
+    </article>
+  ))}</div> : <EmptyState title={emptyTitle} detail="Não há lançamentos deste tipo no período selecionado." action={<button className="button button-primary" onClick={onAdd}>Adicionar lançamento</button>} />;
   return <div className="content-stack">
-    <div className="summary-strip"><span>{monthLabel(month)}</span><b>{entries.length} lançamentos</b><span className="summary-spacer" /><span>Previsto <b className="negative">{formatMoney(total.plannedExpense)}</b></span><span>Realizado <b>{formatMoney(total.settledIncome - total.settledExpense)}</b></span></div>
+    <div className="summary-strip"><span>{monthLabel(month)}</span><b>{scopedEntries.length} lançamentos de {scopeLabels[scope]}</b><span className="summary-spacer" /><span>Previsto <b className="negative">{formatMoney(total.plannedExpense)}</b></span><span>Realizado <b>{formatMoney(total.settledIncome - total.settledExpense)}</b></span></div>
     <section className="panel table-panel">
-      <div className="table-toolbar"><div><h3>Lançamentos</h3><p>Valores planejados não alteram o saldo realizado.</p></div><div className="toolbar-actions"><label className="search-field"><span>⌕</span><input placeholder="Buscar lançamento..." value={search} onChange={(event) => onSearch(event.target.value)} /></label><button className="button button-primary button-small" onClick={onAdd}>+ Adicionar</button></div></div>
-      {entries.length ? <div className="table-scroll"><table><thead><tr><th>LANÇAMENTO</th><th>DATA</th><th>CONTA / CARTÃO</th><th>CONFIANÇA</th><th>STATUS</th><th className="align-right">VALOR</th><th /></tr></thead><tbody>
-        {entries.map((entry) => <tr key={entry.id}><td><div className="entry-cell"><span className={`entry-type ${entry.kind}`}>{entry.kind === "income" ? "↓" : "↑"}</span><span><b>{entry.description}</b><small>{entry.category}{entry.note ? ` · ${entry.note}` : ""}</small></span></div></td><td>{shortDate(entry.date)}</td><td>{entry.account}</td><td><span className={`confidence-pill ${entry.confidence}`}>{confidenceLabels[entry.confidence]}</span></td><td><button className={`status-pill ${entry.status}`} onClick={() => onToggle(entry)} title="Clique para alternar o status">{entry.status === "settled" ? entry.kind === "income" ? "Recebido" : "Pago" : "Previsto"}</button></td><td className={`align-right amount ${entry.kind === "income" ? "positive" : ""}`}>{entry.kind === "expense" ? "−" : "+"}{formatMoney(entry.amountCents)}</td><td><div className="row-actions"><button title="Editar" onClick={() => onEdit(entry)}>✎</button><button title="Excluir" onClick={() => onDelete(entry)}>×</button></div></td></tr>)}
-      </tbody></table></div> : <EmptyState title="Nenhum lançamento encontrado" detail="Experimente outro período ou registre uma movimentação." action={<button className="button button-primary" onClick={onAdd}>Nova movimentação</button>} />}
+      <div className="movement-tabs" role="tablist" aria-label="Responsável pelas movimentações">
+        {(["personal", "partner", "shared"] as const).map((tabScope) => {
+          const count = entries.filter((entry) => entry.scope === tabScope).length;
+          return <button key={tabScope} id={`movement-tab-${tabScope}`} className={`movement-tab ${scope === tabScope ? "active" : ""}`} role="tab" aria-selected={scope === tabScope} aria-controls="movement-tab-panel" onClick={() => onScopeChange(tabScope)}>
+            <span>{scopeLabels[tabScope]}</span><span className="movement-tab-count">{count}</span>
+          </button>;
+        })}
+      </div>
+      <div className="table-toolbar"><div><h3>Entradas e saídas</h3><p>Valores realizados incluem apenas itens marcados como recebidos ou pagos.</p></div><div className="toolbar-actions"><label className="search-field"><span>⌕</span><input placeholder="Buscar lançamento..." value={search} onChange={(event) => onSearch(event.target.value)} /></label><label className="select-field">Ordenar<select value={sortOrder} onChange={(event) => setSortOrder(event.target.value as typeof sortOrder)}><option value="date-desc">Data: recente</option><option value="date-asc">Data: antiga</option><option value="amount-desc">Valor: maior</option><option value="amount-asc">Valor: menor</option></select></label><button className="button button-primary button-small" onClick={onAdd}>+ Adicionar</button></div></div>
+      <div id="movement-tab-panel" role="tabpanel" aria-labelledby={`movement-tab-${scope}`}>
+        {scopedEntries.length ? <div className="movement-columns"><section className="movement-column income-column"><h4>Entradas <span>{incomes.length}</span></h4>{renderEntryList(incomes, "Nenhuma entrada")}</section><section className="movement-column expense-column"><h4>Saídas <span>{expenses.length}</span></h4>{renderEntryList(expenses, "Nenhuma saída")}</section></div> : <EmptyState title={`Nenhuma movimentação de ${scopeLabels[scope]}`} detail="Adicione um lançamento nesta aba para começar a organizar as movimentações." action={<button className="button button-primary" onClick={onAdd}>Nova movimentação</button>} />}
+      </div>
     </section>
-    <div className="inline-notice"><span>ⓘ</span> Confira os dados pendentes antes de consolidar os valores.</div>
+    <div className="inline-notice"><span>ⓘ</span> Cada aba separa lançamentos por responsável; “Juntos” reúne movimentações compartilhadas. Por enquanto, as três abas usam o mesmo acesso à conta.</div>
   </div>;
 }
 
@@ -524,11 +643,13 @@ function AccountsPage({ data, onAdd, onEdit, onDelete }: { data: AppData; onAdd:
 
 function CardsPage({ cards, entries, onAdd, onEdit, onDelete }: { cards: Card[]; entries: Entry[]; onAdd: () => void; onEdit: (card: Card) => void; onDelete: (card: Card) => void }) {
   return <div className="content-stack">
-    <div className="inline-notice"><span>ⓘ</span> Limites, fechamento e vencimento não foram presumidos. Este módulo registra cartões e compromissos; compras parceladas e conciliação de faturas ainda precisam ser configuradas.</div>
+    <div className="inline-notice"><span>ⓘ</span> Limites, fechamento e vencimento não foram presumidos. Este módulo registra cartões e compromissos; compras parceladas e o ciclo de faturas ainda não estão configurados.</div>
     <section className="panel"><div className="panel-heading section-heading"><div><h3>Cartões cadastrados</h3><p>Faturas registradas não devem duplicar compras individuais.</p></div><button className="button button-primary button-small" onClick={onAdd}>+ Novo cartão</button></div>
       {cards.length ? <div className="entity-grid">{cards.map((card) => {
         const bills = entries.filter((entry) => entry.account === card.name && entry.kind === "expense" && entry.status === "planned");
-        return <article className="entity-card card-entity" key={card.id}><div className="entity-top"><span className="entity-icon card-icon">▤</span><button className="row-menu" onClick={() => onEdit(card)}>✎</button></div><b>{card.name}</b><span className="entity-subtitle">{card.institution || "Instituição não informada"}</span><div className="card-limit"><span>Limite configurado</span><strong>{formatMoney(card.limitCents)}</strong></div><div className="card-limit"><span>Vencimento</span><strong>{card.dueDay ? `Dia ${card.dueDay}` : "A informar"}</strong></div><span className="entity-foot">{bills.length} compromisso(s) previsto(s) associados</span><button className="delete-link" onClick={() => onDelete(card)}>Remover cartão</button></article>;
+        const usedLimit = card.usedLimitCents ?? null;
+        const utilization = card.limitCents && usedLimit !== null ? Math.min((usedLimit / card.limitCents) * 100, 100) : null;
+        return <article className="entity-card card-entity" key={card.id}><div className="entity-top"><span className="entity-icon card-icon">▤</span><button className="row-menu" onClick={() => onEdit(card)}>✎</button></div><b>{card.name}</b><span className="entity-subtitle">{card.institution || "Instituição não informada"}</span><div className="card-limit"><span>Limite configurado</span><strong>{formatMoney(card.limitCents)}</strong></div><div className="card-limit"><span>Limite utilizado</span><strong>{formatMoney(usedLimit)}</strong></div>{utilization !== null && <div className="card-usage"><div className="progress-track"><div style={{ width: `${utilization}%` }} /></div><small>{utilization.toFixed(0)}% do limite · disponível {formatMoney((card.limitCents ?? 0) - (usedLimit ?? 0))}</small></div>}<div className="card-limit"><span>Vencimento</span><strong>{card.dueDay ? `Dia ${card.dueDay}` : "A informar"}</strong></div><span className="entity-foot">{bills.length} compromisso(s) previsto(s) associados</span><button className="delete-link" onClick={() => onDelete(card)}>Remover cartão</button></article>;
       })}</div> : <EmptyState title="Nenhum cartão cadastrado" detail="Adicione cartões sem limite ou datas inventadas. Associe faturas após conferir os valores." action={<button className="button button-primary" onClick={onAdd}>Cadastrar cartão</button>} />}
     </section>
   </div>;
@@ -540,6 +661,11 @@ function GoalsPage({ data, onSave }: { data: AppData; onSave: (goals: FinancialG
   const [weddingAmount, setWeddingAmount] = useState(((data.goals.find((goal) => goal.id === "wedding")?.currentCents ?? 0) / 100).toFixed(2).replace(".", ","));
   const [targetAmount, setTargetAmount] = useState(((data.goals.find((goal) => goal.id === "wedding")?.targetCents ?? 0) / 100).toFixed(2).replace(".", ","));
   const [contributionAmount, setContributionAmount] = useState(((data.goals.find((goal) => goal.id === "wedding")?.monthlyContributionCents ?? 0) / 100).toFixed(2).replace(".", ","));
+  const [showNewGoal, setShowNewGoal] = useState(false);
+  const [newGoalName, setNewGoalName] = useState("");
+  const [newGoalTarget, setNewGoalTarget] = useState("");
+  const [newGoalContribution, setNewGoalContribution] = useState("");
+  const [newGoalDate, setNewGoalDate] = useState("");
   const [error, setError] = useState("");
   const wedding = goals.find((goal) => goal.id === "wedding")!;
   const progress = getWeddingProgress(wedding, weddingConfirmed);
@@ -558,13 +684,46 @@ function GoalsPage({ data, onSave }: { data: AppData; onSave: (goals: FinancialG
     onSave(goals.map((goal) => goal.id === "wedding" ? { ...goal, ...patch } : goal), weddingConfirmed);
     setError("");
   };
+  const addGoal = (event: FormEvent) => {
+    event.preventDefault();
+    const targetCents = parseMoneyToCents(newGoalTarget);
+    const monthlyContributionCents = newGoalContribution.trim() ? parseMoneyToCents(newGoalContribution) : 0;
+    if (!newGoalName.trim() || targetCents === null || targetCents <= 0 ||
+        monthlyContributionCents === null || monthlyContributionCents < 0) {
+      setError("Informe um nome e uma meta válida maior que zero.");
+      return;
+    }
+    const goal: FinancialGoal = {
+      id: crypto.randomUUID(),
+      name: newGoalName.trim(),
+      targetCents,
+      currentCents: 0,
+      targetDate: newGoalDate,
+      monthlyContributionCents,
+      priority: "normal"
+    };
+    const updatedGoals = [...goals, goal];
+    setGoals(updatedGoals);
+    onSave(updatedGoals, weddingConfirmed);
+    setNewGoalName("");
+    setNewGoalTarget("");
+    setNewGoalContribution("");
+    setNewGoalDate("");
+    setShowNewGoal(false);
+    setError("");
+  };
+  const removeGoal = (id: string) => {
+    const updatedGoals = goals.filter((goal) => goal.id !== id);
+    setGoals(updatedGoals);
+    onSave(updatedGoals, weddingConfirmed);
+  };
   return <div className="content-stack">
     <section className="goal-feature panel">
       <div className="goal-feature-head"><div className="goal-medal">♡</div><div><span className="priority-label">PRIORIDADE MÁXIMA</span><h2>{wedding.name}</h2><p>Projeções não são dinheiro disponível.</p></div></div>
       <div className="goal-feature-stats">
         <div><span>Meta</span><strong>{formatMoney(wedding.targetCents)}</strong></div>
         <div><span>Acumulado confirmado</span><strong>{weddingConfirmed ? formatMoney(wedding.currentCents) : "Não informado"}</strong></div>
-        <div><span>Falta para a meta</span><strong>{weddingConfirmed ? formatMoney(progress.remainingCents) : "A conciliar"}</strong></div>
+        <div><span>Falta para a meta</span><strong>{weddingConfirmed ? formatMoney(progress.remainingCents) : "A confirmar"}</strong></div>
         <div><span>Aporte mensal desejado</span><strong>{formatMoney(wedding.monthlyContributionCents)}</strong></div>
       </div>
       <div className="progress-track goal-large-progress"><div style={{ width: `${weddingConfirmed ? progress.percent : 0}%` }} /></div>
@@ -580,6 +739,20 @@ function GoalsPage({ data, onSave }: { data: AppData; onSave: (goals: FinancialG
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
     </section>
+    <section className="panel additional-goals">
+      <div className="panel-heading section-heading"><div><h3>Outras metas</h3><p>Acompanhe objetivos além da meta prioritária.</p></div><button className="button button-primary button-small" onClick={() => setShowNewGoal((visible) => !visible)}>{showNewGoal ? "Cancelar" : "+ Nova meta"}</button></div>
+      {showNewGoal && <form className="new-goal-form" onSubmit={addGoal}>
+        <label className="field"><span>Nome da meta</span><input value={newGoalName} onChange={(event) => setNewGoalName(event.target.value)} placeholder="Ex.: Reserva de emergência" required /></label>
+        <label className="field"><span>Valor-alvo</span><input value={newGoalTarget} onChange={(event) => setNewGoalTarget(event.target.value)} inputMode="decimal" placeholder="R$ 0,00" required /></label>
+        <label className="field"><span>Aporte mensal</span><input value={newGoalContribution} onChange={(event) => setNewGoalContribution(event.target.value)} inputMode="decimal" placeholder="Opcional" /></label>
+        <label className="field"><span>Prazo</span><input type="date" value={newGoalDate} onChange={(event) => setNewGoalDate(event.target.value)} /></label>
+        <button className="button button-primary">Adicionar meta</button>
+      </form>}
+      {goals.filter((goal) => goal.id !== "wedding").length ? <div className="other-goal-list">{goals.filter((goal) => goal.id !== "wedding").map((goal) => {
+        const percent = goal.targetCents ? Math.min((goal.currentCents / goal.targetCents) * 100, 100) : 0;
+        return <article className="other-goal-card" key={goal.id}><div><b>{goal.name}</b><button className="delete-link" onClick={() => removeGoal(goal.id)}>Remover</button></div><p>{formatMoney(goal.currentCents)} de {formatMoney(goal.targetCents)}</p><div className="progress-track"><div style={{ width: `${percent}%` }} /></div><small>{percent.toFixed(0)}% · aporte de {formatMoney(goal.monthlyContributionCents)}/mês{goal.targetDate ? ` · prazo ${shortDate(goal.targetDate)}` : ""}</small></article>;
+      })}</div> : !showNewGoal && <EmptyState title="Nenhuma outra meta" detail="Adicione uma meta para acompanhar objetivos financeiros diferentes." />}
+    </section>
   </div>;
 }
 
@@ -590,21 +763,26 @@ function ProjectionPage({ entries, month }: { entries: Entry[]; month: string })
     const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
     return { key, ...calculateMonth(entries, key) };
   });
+  const plannedIncome = projection.reduce((sum, item) => sum + item.plannedIncome, 0);
+  const plannedExpense = projection.reduce((sum, item) => sum + item.plannedExpense, 0);
+  const hasForecast = plannedIncome > 0 || plannedExpense > 0;
+  const scenarios = [
+    { title: "Cenário conservador", symbol: "↗", className: "", result: Math.round(plannedIncome * 0.9 - plannedExpense * 1.1), description: "Receitas previstas 10% menores e despesas previstas 10% maiores.", label: "Premissas conservadoras" },
+    { title: "Cenário base", symbol: "◈", className: "base-symbol", result: plannedIncome - plannedExpense, description: "Resultado calculado apenas com os lançamentos previstos neste horizonte.", label: "Estimativa cadastrada" },
+    { title: "Cenário otimista", symbol: "✦", className: "optimistic-symbol", result: Math.round(plannedIncome * 1.1 - plannedExpense * 0.9), description: "Receitas previstas 10% maiores e despesas previstas 10% menores.", label: "Premissas otimistas" }
+  ];
   return <div className="content-stack">
-    <div className="inline-notice"><span>ⓘ</span> Projeção estimada com lançamentos cadastrados. Não inclui recorrências futuras, juros ou rentabilidade presumida.</div>
+    <div className="inline-notice"><span>ⓘ</span> Projeção estimada com lançamentos cadastrados. Não inclui recorrências futuras, juros ou rentabilidade presumida; os cenários aplicam variações hipotéticas às previsões do período.</div>
     <section className="panel"><div className="panel-heading section-heading"><div><h3>Fluxo de caixa previsto</h3><p>Somente lançamentos futuros cadastrados, sem extrapolar valores automaticamente.</p></div><label className="select-field">Horizonte<select value={months} onChange={(event) => setMonths(Number(event.target.value))}><option value={3}>3 meses</option><option value={6}>6 meses</option><option value={12}>12 meses</option><option value={24}>24 meses</option><option value={36}>36 meses</option></select></label></div>
       <div className="projection-list">{projection.map((item) => <div className="projection-row" key={item.key}><div className="projection-month"><span className="projection-dot" /><b>{monthLabel(item.key)}</b></div><span>Entradas previstas <b className="positive">{formatMoney(item.plannedIncome)}</b></span><span>Saídas previstas <b className="negative">{formatMoney(item.plannedExpense)}</b></span><span>Resultado previsto <b className={item.projectedNet >= 0 ? "positive" : "negative"}>{formatMoney(item.projectedNet)}</b></span><span className="projection-state">{item.plannedIncome || item.plannedExpense ? "Com dados" : "Sem dados"}</span></div>)}</div>
     </section>
-    <section className="scenario-grid"><article className="scenario-card"><span className="scenario-symbol">↗</span><h3>Cenário conservador</h3><p>Cadastre suas premissas antes de interpretar este cenário. Valores não confirmados não são garantidos.</p><span className="scenario-badge">Aguardando premissas</span></article><article className="scenario-card"><span className="scenario-symbol base-symbol">◈</span><h3>Cenário base</h3><p>Utiliza apenas valores previstos que você cadastrou no período selecionado.</p><span className="scenario-badge">Estimativa</span></article><article className="scenario-card"><span className="scenario-symbol optimistic-symbol">✦</span><h3>Cenário otimista</h3><p>Configure receitas e despesas hipotéticas sem alterar os seus lançamentos reais.</p><span className="scenario-badge">Simulação</span></article></section>
+    <section className="scenario-grid">{scenarios.map((scenario) => <article className="scenario-card" key={scenario.title}><span className={`scenario-symbol ${scenario.className}`}>{scenario.symbol}</span><h3>{scenario.title}</h3><p>{scenario.description}</p><strong className={`scenario-result ${scenario.result >= 0 ? "positive" : "negative"}`}>{formatMoney(scenario.result)}</strong><span className="scenario-badge">{hasForecast ? scenario.label : "Sem previsões cadastradas"}</span></article>)}</section>
   </div>;
 }
 
-function CouplePlanner() {
-  const [incomeOne, setIncomeOne] = useState("");
-  const [incomeTwo, setIncomeTwo] = useState("");
-  const [essentials, setEssentials] = useState("");
-  const [saving, setSaving] = useState("");
-  const [leisure, setLeisure] = useState("");
+function CouplePlanner({ plan, onChange }: { plan: NonNullable<AppData["couple"]>; onChange: (plan: NonNullable<AppData["couple"]>) => void }) {
+  const { incomeOne, incomeTwo, essentials, saving, leisure } = plan;
+  const update = (key: keyof typeof plan, value: string) => onChange({ ...plan, [key]: value });
   const parse = (value: string) => parseMoneyToCents(value) ?? 0;
   const totalIncome = parse(incomeOne) + parse(incomeTwo);
   const distributable = totalIncome - parse(essentials) - parse(saving) - parse(leisure);
@@ -615,15 +793,15 @@ function CouplePlanner() {
     <div className="couple-layout">
       <section className="panel couple-inputs"><div className="panel-heading"><div><h3>Distribuição dos três potes</h3><p>Unificação orçamentária com quantias individuais iguais.</p></div></div>
         <div className="simulator-fields">
-          <label className="field"><span>Renda mensal — participante 1</span><input value={incomeOne} onChange={(event) => setIncomeOne(event.target.value)} inputMode="decimal" placeholder="Não informado" /></label>
-          <label className="field"><span>Renda mensal — participante 2</span><input value={incomeTwo} onChange={(event) => setIncomeTwo(event.target.value)} inputMode="decimal" placeholder="Não informado" /></label>
-          <label className="field"><span>Despesas compartilhadas</span><input value={essentials} onChange={(event) => setEssentials(event.target.value)} inputMode="decimal" placeholder="R$ 0,00" /></label>
-          <label className="field"><span>Metas e investimentos</span><input value={saving} onChange={(event) => setSaving(event.target.value)} inputMode="decimal" placeholder="R$ 0,00" /></label>
-          <label className="field"><span>Lazer compartilhado</span><input value={leisure} onChange={(event) => setLeisure(event.target.value)} inputMode="decimal" placeholder="R$ 0,00" /></label>
+          <label className="field"><span>Renda mensal — participante 1</span><input value={incomeOne} onChange={(event) => update("incomeOne", event.target.value)} inputMode="decimal" placeholder="Não informado" /></label>
+          <label className="field"><span>Renda mensal — participante 2</span><input value={incomeTwo} onChange={(event) => update("incomeTwo", event.target.value)} inputMode="decimal" placeholder="Não informado" /></label>
+          <label className="field"><span>Despesas compartilhadas</span><input value={essentials} onChange={(event) => update("essentials", event.target.value)} inputMode="decimal" placeholder="R$ 0,00" /></label>
+          <label className="field"><span>Metas e investimentos</span><input value={saving} onChange={(event) => update("saving", event.target.value)} inputMode="decimal" placeholder="R$ 0,00" /></label>
+          <label className="field"><span>Lazer compartilhado</span><input value={leisure} onChange={(event) => update("leisure", event.target.value)} inputMode="decimal" placeholder="R$ 0,00" /></label>
         </div>
-        <div className="formula-note">Saldo distribuível = renda informada − despesas − metas − lazer.</div>
+        <div className="formula-note">Alterações são salvas automaticamente. Saldo distribuível = renda informada − despesas − metas − lazer.</div>
       </section>
-      <section className="panel couple-results"><div className="panel-heading"><div><h3>Resumo simulado</h3><p>Valores não persistidos nem transferidos.</p></div><span className="simulation-tag">SIMULAÇÃO</span></div>
+      <section className="panel couple-results"><div className="panel-heading"><div><h3>Resumo simulado</h3><p>Valores salvos como planejamento, sem transferências reais.</p></div><span className="simulation-tag">SIMULAÇÃO</span></div>
         <div className="pot-row"><span><i className="pot-dot shared-pot" />Pote compartilhado</span><b>{formatMoney(Math.max(0, parse(essentials) + parse(saving) + parse(leisure)))}</b></div>
         <div className="pot-row"><span><i className="pot-dot levi-pot" />Individual — participante 1</span><b>{formatMoney(share)}</b></div>
         <div className="pot-row"><span><i className="pot-dot acsa-pot" />Individual — participante 2</span><b>{formatMoney(share)}</b></div>
@@ -633,19 +811,6 @@ function CouplePlanner() {
       </section>
     </div>
     <section className="panel couple-rules"><h3>Regras deste planejamento</h3><div className="rule-list"><span>✓ <b>Três potes</b> — compartilhado e dois individuais</span><span>✓ <b>Divisão igual</b> — padrão editável no futuro</span><span>✓ <b>Sem transferência real</b> — é uma simulação</span><span>✓ <b>Privacidade</b> — gastos individuais não são detalhados aqui</span></div></section>
-  </div>;
-}
-
-function ReconciliationPage({ entries, onNavigate }: { entries: Entry[]; onNavigate: (page: Page) => void }) {
-  const issues = detectReconciliationIssues(entries);
-  const pending = entries.filter((entry) => entry.confidence === "pending");
-  return <div className="content-stack">
-    <div className="reconciliation-summary"><div className="recon-symbol">✓</div><div><h2>Conciliação antes da consolidação</h2><p>Revise dados em aberto. “Pendente” é confiança do dado, independente de estar pago ou não.</p></div><strong>{issues.length} alertas</strong></div>
-    <div className="reconciliation-list">{issues.length ? issues.map((issue) => <article className={`recon-issue ${issue.severity}`} key={issue.id}><span className="issue-mark">{issue.severity === "warning" ? "!" : "i"}</span><div><b>{issue.title}</b><p>{issue.detail}</p></div><button className="text-button" onClick={() => onNavigate("entries")}>Revisar <span>→</span></button></article>) : <EmptyState title="Nenhuma divergência detectada" detail="Isso não substitui a conferência de extratos e comprovantes." />}
-    </div>
-    <section className="panel"><div className="panel-heading"><div><h3>Itens pendentes de confirmação</h3><p>{pending.length} item(ns) precisam de revisão</p></div><button className="button button-outline button-small" onClick={() => onNavigate("entries")}>Abrir lançamentos</button></div>
-      {pending.length ? <div className="pending-list">{pending.map((entry) => <div className="pending-row" key={entry.id}><span className="pending-dot" /><span><b>{entry.description}</b><small>{shortDate(entry.date)} · {entry.note}</small></span><strong>{formatMoney(entry.amountCents)}</strong></div>)}</div> : <EmptyState title="Sem itens pendentes" detail="Novos dados incertos aparecerão aqui." />}
-    </section>
   </div>;
 }
 
@@ -690,7 +855,8 @@ function EntryDialog({ entry, categories, accounts, onClose, onSave }: { entry: 
       <div className="form-two"><label className="field"><span>Valor</span><div className="money-input"><span>R$</span><input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="decimal" placeholder="0,00" required /></div></label><label className="field"><span>Data</span><input type="date" value={draft.date} onChange={(event) => update("date", event.target.value)} required /></label></div>
       <div className="form-two"><label className="field"><span>Categoria</span><select value={draft.category} onChange={(event) => update("category", event.target.value)}>{categories.map((category) => <option key={category}>{category}</option>)}</select></label><label className="field"><span>Conta ou cartão</span><select value={draft.account} onChange={(event) => update("account", event.target.value)}>{accounts.map((account) => <option key={account}>{account}</option>)}</select></label></div>
       <div className="form-two"><label className="field"><span>Status</span><select value={draft.status} onChange={(event) => update("status", event.target.value as EntryStatus)}><option value="planned">Previsto</option><option value="settled">{draft.kind === "income" ? "Recebido" : "Pago"}</option></select></label><label className="field"><span>Confiabilidade</span><select value={draft.confidence} onChange={(event) => update("confidence", event.target.value as DataConfidence)}>{Object.entries(confidenceLabels).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label></div>
-      <label className="field"><span>Observação <small>Opcional</small></span><textarea rows={2} value={draft.note} onChange={(event) => update("note", event.target.value)} placeholder="Detalhes ou referência para conciliação" /></label>
+      <label className="field"><span>Responsável</span><select value={draft.scope} onChange={(event) => update("scope", event.target.value as FinancialScope)}>{(["personal", "partner", "shared"] as const).map((scope) => <option key={scope} value={scope}>{scopeLabels[scope]}</option>)}</select></label>
+      <label className="field"><span>Observação <small>Opcional</small></span><textarea rows={2} value={draft.note} onChange={(event) => update("note", event.target.value)} placeholder="Detalhes ou referência para este lançamento" /></label>
       {error && <p className="form-error">{error}</p>}
       <div className="dialog-actions"><button type="button" className="button button-ghost" onClick={onClose}>Cancelar</button><button className="button button-primary">Salvar movimentação</button></div>
     </form>
@@ -708,7 +874,7 @@ function AccountDialog({ account, onClose, onSave }: { account: Account | null; 
     event.preventDefault();
     const balanceCents = balance.trim() ? parseMoneyToCents(balance) : null;
     if (balanceCents === null && balance.trim()) { setError("Informe um saldo-base válido ou deixe o campo vazio."); return; }
-    if (balanceCents !== null && !balanceDate) { setError("Informe a data-base para conciliar este saldo."); return; }
+    if (balanceCents !== null && !balanceDate) { setError("Informe a data-base deste saldo."); return; }
     onSave({ id: account?.id ?? crypto.randomUUID(), name: name.trim(), institution: institution.trim(), type, openingBalanceCents: balanceCents, balanceDate, owner: "Pessoal" });
   };
   return <Modal title={account ? "Editar conta" : "Cadastrar conta"} onClose={onClose}><form className="dialog-form" onSubmit={submit}>
@@ -725,6 +891,7 @@ function CardDialog({ card, onClose, onSave }: { card: Card | null; onClose: () 
   const [name, setName] = useState(card?.name ?? "");
   const [institution, setInstitution] = useState(card?.institution ?? "");
   const [limit, setLimit] = useState(card?.limitCents == null ? "" : (card.limitCents / 100).toFixed(2).replace(".", ","));
+  const [usedLimit, setUsedLimit] = useState(card?.usedLimitCents == null ? "" : (card.usedLimitCents / 100).toFixed(2).replace(".", ","));
   const [closingDay, setClosingDay] = useState(card?.closingDay?.toString() ?? "");
   const [dueDay, setDueDay] = useState(card?.dueDay?.toString() ?? "");
   const [error, setError] = useState("");
@@ -733,18 +900,22 @@ function CardDialog({ card, onClose, onSave }: { card: Card | null; onClose: () 
     const cents = limit.trim() ? parseMoneyToCents(limit) : null;
     if (cents === null && limit.trim()) { setError("Informe um limite válido ou deixe o campo vazio."); return; }
     if (cents !== null && cents < 0) { setError("O limite não pode ser negativo."); return; }
+    const usedCents = usedLimit.trim() ? parseMoneyToCents(usedLimit) : null;
+    if (usedCents === null && usedLimit.trim()) { setError("Informe um limite utilizado válido ou deixe o campo vazio."); return; }
+    if (usedCents !== null && usedCents < 0) { setError("O limite utilizado não pode ser negativo."); return; }
     const closing = closingDay ? Number(closingDay) : null;
     const due = dueDay ? Number(dueDay) : null;
     if ((closing !== null && (!Number.isInteger(closing) || closing < 1 || closing > 31)) || (due !== null && (!Number.isInteger(due) || due < 1 || due > 31))) {
       setError("Os dias de fechamento e vencimento devem estar entre 1 e 31.");
       return;
     }
-    onSave({ id: card?.id ?? crypto.randomUUID(), name: name.trim(), institution: institution.trim(), limitCents: cents, closingDay: closing, dueDay: due, owner: "Pessoal" });
+    onSave({ id: card?.id ?? crypto.randomUUID(), name: name.trim(), institution: institution.trim(), limitCents: cents, usedLimitCents: usedCents, closingDay: closing, dueDay: due, owner: "Pessoal" });
   };
   return <Modal title={card ? "Editar cartão" : "Cadastrar cartão"} onClose={onClose}><form className="dialog-form" onSubmit={submit}>
     <label className="field"><span>Nome do cartão</span><input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Ex.: Nubank" required /></label>
     <label className="field"><span>Instituição</span><input value={institution} onChange={(event) => setInstitution(event.target.value)} placeholder="Opcional" /></label>
-    <div className="form-two"><label className="field"><span>Limite <small>Opcional</small></span><div className="money-input"><span>R$</span><input value={limit} onChange={(event) => setLimit(event.target.value)} inputMode="decimal" placeholder="Não informado" /></div></label><label className="field"><span>Dia de fechamento</span><input type="number" min="1" max="31" value={closingDay} onChange={(event) => setClosingDay(event.target.value)} placeholder="Opcional" /></label></div>
+    <div className="form-two"><label className="field"><span>Limite total <small>Opcional</small></span><div className="money-input"><span>R$</span><input value={limit} onChange={(event) => setLimit(event.target.value)} inputMode="decimal" placeholder="Não informado" /></div></label><label className="field"><span>Limite utilizado <small>Opcional</small></span><div className="money-input"><span>R$</span><input value={usedLimit} onChange={(event) => setUsedLimit(event.target.value)} inputMode="decimal" placeholder="Não informado" /></div></label></div>
+    <label className="field"><span>Dia de fechamento</span><input type="number" min="1" max="31" value={closingDay} onChange={(event) => setClosingDay(event.target.value)} placeholder="Opcional" /></label>
     <label className="field"><span>Dia de vencimento</span><input type="number" min="1" max="31" value={dueDay} onChange={(event) => setDueDay(event.target.value)} placeholder="Opcional" /></label>
     <p className="field-hint">Configure somente os dados confirmados no aplicativo ou contrato do cartão.</p>
     {error && <p className="form-error">{error}</p>}

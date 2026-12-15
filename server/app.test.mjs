@@ -37,6 +37,10 @@ async function login(agent) {
 describe("authenticated financial storage", () => {
   it("denies unauthenticated access and rejects a different origin", async () => {
     expect((await request(app).get("/api/data")).status).toBe(401);
+    expect((await request(app).post("/api/password").set("Origin", origin).send({
+      currentPassword: password,
+      newPassword: "new-secure-password-2026"
+    })).status).toBe(401);
     const response = await request(app).post("/api/login").set("Origin", "https://invalid.example").send({ username: "test-user", password });
     expect(response.status).toBe(403);
   });
@@ -55,6 +59,30 @@ describe("authenticated financial storage", () => {
     await login(agent);
     expect((await agent.get("/api/data")).body).toEqual({ version: 0, data: null });
     const data = structuredClone(initialData);
+    data.cards.push({
+      id: "test-card",
+      name: "Cartão teste",
+      institution: "Banco",
+      limitCents: 100000,
+      usedLimitCents: 25000,
+      closingDay: null,
+      dueDay: null,
+      owner: "Pessoal"
+    });
+    data.couple = { incomeOne: "1000,00", incomeTwo: "", essentials: "", saving: "", leisure: "" };
+    data.entries = ["personal", "partner", "shared"].map((scope, index) => ({
+      id: `entry-${scope}`,
+      date: "2026-12-15",
+      kind: "income",
+      amountCents: 10000 * (index + 1),
+      category: "Salário",
+      description: `Entrada ${scope}`,
+      account: "A confirmar",
+      status: "settled",
+      confidence: "confirmed",
+      scope,
+      note: ""
+    }));
     const first = await agent.put("/api/data").set("Origin", origin).send({ version: 0, data });
     expect(first.body).toEqual({ version: 1 });
     const second = await agent.put("/api/data").set("Origin", origin).send({ version: 1, data: { ...data, categories: ["Nova"] } });
@@ -64,8 +92,47 @@ describe("authenticated financial storage", () => {
     const stored = await agent.get("/api/data");
     expect(stored.body.version).toBe(2);
     expect(stored.body.data.categories).toEqual(["Nova"]);
+    expect(stored.body.data.cards[0].usedLimitCents).toBe(25000);
+    expect(stored.body.data.couple.incomeOne).toBe("1000,00");
+    expect(stored.body.data.entries.map((entry) => entry.scope)).toEqual(["personal", "partner", "shared"]);
     expect(stored.headers["cache-control"]).toContain("no-store");
     expect((await agent.put("/api/data").set("Origin", origin).send({ version: 0, data })).status).toBe(409);
+  });
+
+  it("changes the admin password only after authentication and persists the new hash", async () => {
+    const agent = request.agent(app);
+    await login(agent);
+    const url = "/api/password";
+    const headers = { Origin: origin };
+    const wrongPassword = await agent.post(url).set(headers).send({
+      currentPassword: "wrong-password",
+      newPassword: "new-secure-password-2026"
+    });
+    expect(wrongPassword.status).toBe(401);
+
+    const changed = await agent.post(url).set(headers).send({
+      currentPassword: password,
+      newPassword: "new-secure-password-2026"
+    });
+    expect(changed.status).toBe(200);
+    expect((await agent.get("/api/data")).status).toBe(200);
+    expect(await bcrypt.compare("new-secure-password-2026", await repository.readPasswordHash())).toBe(true);
+
+    const oldLogin = await request(app).post("/api/login").set(headers).send({ username: "test-user", password });
+    const newLogin = await request(app).post("/api/login").set(headers).send({ username: "test-user", password: "new-secure-password-2026" });
+    expect(oldLogin.status).toBe(401);
+    expect(newLogin.status).toBe(200);
+  });
+
+  it("rejects password changes with an invalid password length", async () => {
+    const agent = request.agent(app);
+    await login(agent);
+    const response = await agent.post("/api/password").set("Origin", origin).send({
+      currentPassword: password,
+      newPassword: "too-short"
+    });
+    expect(response.status).toBe(400);
+    expect(await repository.readPasswordHash()).toBeNull();
   });
 
   it("validates imports and terminates the session", async () => {

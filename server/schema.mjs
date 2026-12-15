@@ -45,9 +45,18 @@ const card = z.object({
   name: text,
   institution: text,
   limitCents: cents.nonnegative().nullable(),
+  usedLimitCents: cents.nonnegative().nullable().optional(),
   closingDay: z.number().int().min(1).max(31).nullable(),
   dueDay: z.number().int().min(1).max(31).nullable(),
   owner: text
+}).strict();
+
+const couple = z.object({
+  incomeOne: z.string().max(64),
+  incomeTwo: z.string().max(64),
+  essentials: z.string().max(64),
+  saving: z.string().max(64),
+  leisure: z.string().max(64)
 }).strict();
 
 export const documentSchema = z.object({
@@ -56,7 +65,8 @@ export const documentSchema = z.object({
   accounts: z.array(account).max(1000),
   cards: z.array(card).max(1000),
   categories: z.array(text).max(1000),
-  weddingAmountConfirmed: z.boolean()
+  weddingAmountConfirmed: z.boolean(),
+  couple: couple.optional()
 }).strict();
 
 export const updateSchema = z.object({

@@ -33,6 +33,10 @@ export async function logout(): Promise<void> {
   await request("/api/logout", "POST", {});
 }
 
+export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  await request("/api/password", "POST", { currentPassword, newPassword });
+}
+
 export async function fetchDocument(): Promise<{ data: AppData | null; version: number }> {
   const result = await request("/api/data");
   if (!result || typeof result !== "object" || !("version" in result) || !Number.isSafeInteger(result.version) ||

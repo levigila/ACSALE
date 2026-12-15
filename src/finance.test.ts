@@ -5,6 +5,7 @@ import {
   calculateMonth,
   detectReconciliationIssues,
   initialData,
+  isAppData,
   loadAppData,
   parseMoneyToCents,
   saveAppData
@@ -49,6 +50,15 @@ describe("monthly cash flow", () => {
     expect(december.settledExpense).toBe(25000);
     expect(december.plannedExpense).toBe(0);
     expect(december.actualNet).toBe(-25000);
+  });
+
+  it("includes personal, partner, and shared movements in combined totals", () => {
+    const entries = [
+      { ...exampleEntries[0], scope: "personal" as const, amountCents: 10000, status: "settled" as const },
+      { ...exampleEntries[0], id: "partner-income", scope: "partner" as const, amountCents: 20000, status: "settled" as const },
+      { ...exampleEntries[0], id: "shared-income", scope: "shared" as const, amountCents: 30000, status: "settled" as const }
+    ];
+    expect(calculateMonth(entries, "2026-12").settledIncome).toBe(60000);
   });
 });
 
@@ -106,5 +116,20 @@ describe("local persistence", () => {
   it("surfaces corrupted stored data instead of silently resetting it", () => {
     expect(() => loadAppData({ getItem: () => "not-json" })).toThrow();
     expect(() => loadAppData({ getItem: () => '{"entries":[]}' })).toThrow();
+  });
+
+  it("accepts existing data without the new couple planner and used-card-limit fields", () => {
+    const legacy = structuredClone(initialData);
+    delete legacy.couple;
+    legacy.cards.push({
+      id: "legacy-card",
+      name: "Cartão antigo",
+      institution: "Banco",
+      limitCents: 100000,
+      closingDay: null,
+      dueDay: null,
+      owner: "Pessoal"
+    });
+    expect(isAppData(legacy)).toBe(true);
   });
 });

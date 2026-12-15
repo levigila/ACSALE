@@ -62,7 +62,8 @@ export function createApp({ repository, sessionStore, username, passwordHash, se
       if (typeof suppliedUser !== "string" || typeof password !== "string" || suppliedUser.length > 128 || Buffer.byteLength(password, "utf8") > 72) {
         return res.status(400).json({ error: "Credenciais inválidas." });
       }
-      const passwordMatches = await bcrypt.compare(password, passwordHash);
+      const configuredHash = await repository.readPasswordHash() ?? passwordHash;
+      const passwordMatches = await bcrypt.compare(password, configuredHash);
       const expected = Buffer.from(username);
       const supplied = Buffer.from(suppliedUser);
       const usernameMatches = expected.length === supplied.length && timingSafeEqual(expected, supplied);
@@ -81,6 +82,28 @@ export function createApp({ repository, sessionStore, username, passwordHash, se
   app.use("/api", (req, res, next) => {
     if (req.session.authenticated !== true) return res.status(401).json({ error: "Entre na sua conta para continuar." });
     next();
+  });
+  app.post("/api/password", loginLimiter, async (req, res, next) => {
+    try {
+      const { currentPassword, newPassword } = req.body ?? {};
+      if (typeof currentPassword !== "string" || typeof newPassword !== "string" ||
+          Buffer.byteLength(currentPassword, "utf8") > 72 || Buffer.byteLength(newPassword, "utf8") < 16 ||
+          Buffer.byteLength(newPassword, "utf8") > 72) {
+        return res.status(400).json({ error: "A nova senha deve ter entre 16 e 72 bytes UTF-8." });
+      }
+      const configuredHash = await repository.readPasswordHash() ?? passwordHash;
+      if (!await bcrypt.compare(currentPassword, configuredHash)) {
+        return res.status(401).json({ error: "A senha atual está incorreta." });
+      }
+      await repository.writePasswordHash(await bcrypt.hash(newPassword, 12));
+      req.session.regenerate((error) => {
+        if (error) return next(error);
+        req.session.authenticated = true;
+        req.session.save((saveError) => saveError ? next(saveError) : res.json({ changed: true }));
+      });
+    } catch (error) {
+      next(error);
+    }
   });
   app.post("/api/logout", (req, res, next) => {
     req.session.destroy((error) => {

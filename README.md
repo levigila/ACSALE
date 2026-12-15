@@ -19,12 +19,14 @@ Nenhum dado é enviado automaticamente. Para migrar futuramente:
 
 1. Abra a versão local **no mesmo navegador, endereço e porta** onde os dados foram registrados. Clique em **Exportar cópia** e guarde o JSON em local privado. O arquivo não é criptografado; não envie seu conteúdo pelo chat nem o inclua no repositório.
 2. No servidor configurado e verificado, entre com sua conta. Enquanto o banco estiver vazio, clique em **Importar cópia** e selecione o JSON local.
-3. Revise as informações e clique em **Salvar no servidor**. Sem essa ação, a importação permanece apenas na tela.
+3. Revise as informações; a importação e todas as alterações são salvas automaticamente no servidor.
 4. Recarregue a página e confira os dados antes de remover qualquer cópia local. A versão original no navegador não é apagada pela importação.
 
-A exportação contém os dados efetivamente persistidos na aplicação anterior: lançamentos, metas, contas, cartões, categorias e confirmação do saldo da meta. O antigo painel também exibia textos fixos de conciliação, marcos e saldos históricos diretamente no código; **esses textos não eram registros persistidos, não fazem parte do JSON e não são migrados**. Foram removidos da interface distribuída para não expor informações financeiras pessoais no código público. Consulte os documentos originais para esses dados e reconcilie-os manualmente antes de utilizá-los. A lógica de divergência de totais específicos daquele texto também foi removida; a conciliação atual verifica pendências e possíveis duplicidades.
+A exportação contém os dados efetivamente persistidos na aplicação: lançamentos, metas, contas, cartões, categorias, planejamento do casal e confirmação do saldo da meta. Textos históricos fixos não são registros persistidos e não são migrados.
 
-Um banco já preenchido não aceita essa importação inicial. Para evitar perda de dados, a gravação no servidor usa um número de versão: se outra sessão tiver salvo antes, o servidor rejeita a gravação e a tela mantém a cópia não salva para exportação. No modo servidor, alterações exigem **Salvar no servidor**; fechar a página sem salvar pode perdê-las.
+As movimentações são separadas por responsável: **Minhas**, **Acsa** e **Juntos**. O formulário permite alterar essa classificação, e os indicadores gerais consideram os três grupos. As abas são uma organização de dados; nesta versão ainda há um único acesso administrativo compartilhado.
+
+Um banco já preenchido não aceita essa importação inicial. Para evitar perda de dados, a gravação no servidor usa um número de versão: se outra sessão tiver salvo antes, o servidor rejeita a gravação e a tela mantém a cópia não salva para exportação. No modo servidor, as alterações são enviadas automaticamente; em caso de falha, a tela informa o erro e oferece nova tentativa.
 
 ## Configuração no Render com Neon
 
@@ -43,7 +45,8 @@ Para instalações fora do Render que não possam guardar `ADMIN_PASSWORD`, gere
 
 ## Características e limites do servidor
 
-- Um único usuário administrador configurado por ambiente; sem cadastro público, compartilhamento entre usuários, recuperação de senha ou autenticação multifator.
+- Um único usuário administrador configurado por ambiente; sem cadastro público, compartilhamento entre usuários ou autenticação multifator.
+- A senha pode ser trocada na sessão autenticada, informando a senha atual; o novo hash é persistido na tabela `admin_credential` do Neon e continua válido após novos deploys. Não há recuperação autônoma para quem esqueceu a senha. Para voltar à senha configurada em `ADMIN_PASSWORD`/`ADMIN_PASSWORD_HASH`, um operador com acesso administrativo ao banco pode remover somente a credencial substituta com `DELETE FROM admin_credential WHERE id = 1;`; depois, a senha configurada no ambiente volta a valer. Guarde a nova senha em um gerenciador de senhas.
 - Sessões em PostgreSQL, cookie `HttpOnly`, `SameSite=Strict`, `Secure` em produção, validação de origem nas alterações e limite básico de tentativas de login por processo.
 - Banco com um documento JSONB versionado, validado na API; não é uma modelagem relacional completa de transações. O limite de requisição é 2 MB. O backend ainda não centraliza todos os cálculos financeiros.
 - A aplicação e o banco não fornecem, por si só, criptografia de aplicação, controle granular por participante, trilha de auditoria completa ou recuperação automática de backups. A proteção dos dados armazenados depende também do provedor e das configurações da conta.
