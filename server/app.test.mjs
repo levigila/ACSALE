@@ -137,9 +137,28 @@ describe("authenticated financial storage", () => {
     expect(options.headers.Authorization).toMatch(/^Bearer /);
     const prompt = JSON.parse(options.body);
     expect(prompt.model).toBe("morph-glm53flash");
+    expect(prompt.reasoning_effort).toBe("none");
     expect(prompt.messages[1].content).toContain('"settledIncomeCents":150000');
     expect(prompt.messages[1].content).not.toContain("description");
     expect(prompt.messages[1].content).not.toContain("account");
+  });
+
+  it("extracts insight text when the model returns content blocks", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: [{ type: "text", text: "Primeira observação." }, { type: "text", text: "Acompanhe a meta." }] } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const response = await agent.post("/api/insights").set("Origin", origin).send({
+      period: "2026-12",
+      settledIncomeCents: 0,
+      settledExpenseCents: 0,
+      plannedIncomeCents: 0,
+      plannedExpenseCents: 0,
+      goals: []
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.insight).toBe("Primeira observação.\nAcompanhe a meta.");
   });
 
   it("rejects malformed summaries and reports when the Morph secret is not configured", async () => {

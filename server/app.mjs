@@ -143,6 +143,7 @@ export function createApp({ repository, sessionStore, username, passwordHash, se
           model: "morph-glm53flash",
           temperature: 0.2,
           max_tokens: 450,
+          reasoning_effort: "none",
           messages: [
             {
               role: "system",
@@ -167,11 +168,16 @@ export function createApp({ repository, sessionStore, username, passwordHash, se
     } catch {
       return res.status(502).json({ error: "O serviço de insights retornou uma resposta inválida." });
     }
-    const insight = result?.choices?.[0]?.message?.content;
-    if (typeof insight !== "string" || !insight.trim()) {
+    const content = result?.choices?.[0]?.message?.content;
+    const insight = typeof content === "string"
+      ? content.trim()
+      : Array.isArray(content)
+        ? content.flatMap((part) => part && typeof part === "object" && "text" in part && typeof part.text === "string" ? [part.text] : []).join("\n").trim()
+        : "";
+    if (!insight) {
       return res.status(502).json({ error: "O serviço de insights não retornou uma análise válida." });
     }
-    res.json({ insight: insight.trim().slice(0, 2000) });
+    res.json({ insight: insight.slice(0, 2000) });
   });
   app.put("/api/data", async (req, res, next) => {
     const parsed = updateSchema.safeParse(req.body);
