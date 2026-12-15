@@ -25,6 +25,21 @@ export class ServerError extends Error {
   }
 }
 
+export interface FinancialInsightsSummary {
+  period: string;
+  settledIncomeCents: number;
+  settledExpenseCents: number;
+  plannedIncomeCents: number;
+  plannedExpenseCents: number;
+  goals: {
+    targetCents: number;
+    currentCents: number | null;
+    monthlyContributionCents: number;
+    monthsRemaining: number | null;
+    requiredMonthlyCents: number | null;
+  }[];
+}
+
 export async function login(username: string, password: string): Promise<void> {
   await request("/api/login", "POST", { username, password });
 }
@@ -35,6 +50,15 @@ export async function logout(): Promise<void> {
 
 export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
   await request("/api/password", "POST", { currentPassword, newPassword });
+}
+
+export async function generateFinancialInsights(summary: FinancialInsightsSummary): Promise<string> {
+  const result = await request("/api/insights", "POST", summary);
+  if (!result || typeof result !== "object" || !("insight" in result) ||
+      typeof result.insight !== "string" || !result.insight.trim() || result.insight.length > 2000) {
+    throw new Error("Resposta inesperada ao gerar insights.");
+  }
+  return result.insight;
 }
 
 export async function fetchDocument(): Promise<{ data: AppData | null; version: number }> {

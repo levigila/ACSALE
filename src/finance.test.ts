@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   STORAGE_KEY,
   calculateAccountBalance,
+  calculateGoalSuggestion,
   calculateMonth,
   detectReconciliationIssues,
   initialData,
@@ -82,6 +83,43 @@ describe("account balance", () => {
     expect(calculateAccountBalance(account, entries)).toBe(125000);
     expect(calculateAccountBalance({ ...account, openingBalanceCents: null }, entries)).toBeNull();
     expect(calculateAccountBalance({ ...account, balanceDate: "" }, entries)).toBeNull();
+  });
+});
+
+describe("goal contribution suggestions", () => {
+  const asOf = new Date(2026, 11, 15);
+
+  it("calculates a monthly contribution for the deadline and compares the current plan", () => {
+    expect(calculateGoalSuggestion({
+      targetCents: 120000,
+      currentCents: 20000,
+      targetDate: "2027-02-20",
+      monthlyContributionCents: 30000
+    }, asOf)).toEqual({
+      remainingCents: 100000,
+      targetReached: false,
+      monthsRemaining: 3,
+      requiredMonthlyCents: 33334,
+      projectedMonths: 4,
+      onTrack: false
+    });
+  });
+
+  it("handles completed goals and refuses deadlines in the past or invalid dates", () => {
+    expect(calculateGoalSuggestion({
+      targetCents: 10000,
+      currentCents: 10000,
+      targetDate: "2026-12-01",
+      monthlyContributionCents: 0
+    }, asOf)).toMatchObject({ targetReached: true, requiredMonthlyCents: 0 });
+    for (const targetDate of ["2026-12-14", "2026-02-30", ""]) {
+      expect(calculateGoalSuggestion({
+        targetCents: 10000,
+        currentCents: 0,
+        targetDate,
+        monthlyContributionCents: 1000
+      }, asOf).requiredMonthlyCents).toBeNull();
+    }
   });
 });
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
   calculateAccountBalance,
+  calculateGoalSuggestion,
   calculateMonth,
   formatMoney,
   getWeddingProgress,
@@ -13,7 +14,7 @@ import {
   STORAGE_KEY
 } from "./finance";
 import type { Account, AppData, Card, DataConfidence, Entry, EntryStatus, FinancialGoal, FinancialScope } from "./finance";
-import { changePassword, fetchDocument, login, logout, saveDocument, serverMode, ServerError } from "./serverStorage";
+import { changePassword, fetchDocument, generateFinancialInsights, login, logout, saveDocument, serverMode, ServerError } from "./serverStorage";
 
 type Page = "overview" | "entries" | "accounts" | "cards" | "goals" | "projection" | "couple" | "categories";
 
@@ -396,7 +397,7 @@ function App() {
             if (!window.confirm(`Excluir o cartão "${card.name}"?`)) return;
             updateData((current) => ({ ...current, cards: current.cards.filter((item) => item.id !== card.id) }));
           }} />}
-          {page === "goals" && <GoalsPage data={data} onSave={(goals, confirmed) => updateData((current) => ({ ...current, goals, weddingAmountConfirmed: confirmed }))} />}
+          {page === "goals" && <GoalsPage data={data} month={month} onSave={(goals, confirmed) => updateData((current) => ({ ...current, goals, weddingAmountConfirmed: confirmed }))} />}
           {page === "projection" && <ProjectionPage entries={data.entries} month={month} />}
           {page === "couple" && <CouplePlanner plan={{ ...initialData.couple!, ...data.couple }} onChange={(couple) => updateData((current) => ({ ...current, couple }))} />}
           {page === "categories" && <CategoriesPage categories={data.categories} onSave={(categories) => updateData((current) => ({ ...current, categories }))} />}
@@ -655,7 +656,7 @@ function CardsPage({ cards, entries, onAdd, onEdit, onDelete }: { cards: Card[];
   </div>;
 }
 
-function GoalsPage({ data, onSave }: { data: AppData; onSave: (goals: FinancialGoal[], confirmed: boolean) => void }) {
+function GoalsPage({ data, month, onSave }: { data: AppData; month: string; onSave: (goals: FinancialGoal[], confirmed: boolean) => void }) {
   const [goals, setGoals] = useState(data.goals);
   const [weddingConfirmed, setWeddingConfirmed] = useState(data.weddingAmountConfirmed);
   const [weddingAmount, setWeddingAmount] = useState(((data.goals.find((goal) => goal.id === "wedding")?.currentCents ?? 0) / 100).toFixed(2).replace(".", ","));
@@ -664,11 +665,72 @@ function GoalsPage({ data, onSave }: { data: AppData; onSave: (goals: FinancialG
   const [showNewGoal, setShowNewGoal] = useState(false);
   const [newGoalName, setNewGoalName] = useState("");
   const [newGoalTarget, setNewGoalTarget] = useState("");
+  const [newGoalCurrent, setNewGoalCurrent] = useState("");
   const [newGoalContribution, setNewGoalContribution] = useState("");
   const [newGoalDate, setNewGoalDate] = useState("");
+  const [insight, setInsight] = useState("");
+  const [insightError, setInsightError] = useState("");
+  const [generatingInsight, setGeneratingInsight] = useState(false);
   const [error, setError] = useState("");
   const wedding = goals.find((goal) => goal.id === "wedding")!;
   const progress = getWeddingProgress(wedding, weddingConfirmed);
+  const weddingBalanceCents = parseMoneyToCents(weddingAmount);
+  const weddingBalanceKnown = weddingConfirmed && weddingBalanceCents !== null;
+  const weddingSuggestion = calculateGoalSuggestion({
+    targetCents: parseMoneyToCents(targetAmount) ?? 0,
+    currentCents: weddingBalanceKnown ? weddingBalanceCents ?? 0 : 0,
+    targetDate: wedding.targetDate,
+    monthlyContributionCents: parseMoneyToCents(contributionAmount) ?? 0
+  });
+  const newGoalSuggestion = calculateGoalSuggestion({
+    targetCents: parseMoneyToCents(newGoalTarget) ?? 0,
+    currentCents: parseMoneyToCents(newGoalCurrent) ?? 0,
+    targetDate: newGoalDate,
+    monthlyContributionCents: parseMoneyToCents(newGoalContribution) ?? 0
+  });
+  const generateInsight = async () => {
+    setGeneratingInsight(true);
+    setInsightError("");
+    setInsight("");
+    const totals = calculateMonth(data.entries, month);
+    try {
+      const result = await generateFinancialInsights({
+        period: month,
+        settledIncomeCents: totals.settledIncome,
+        settledExpenseCents: totals.settledExpense,
+        plannedIncomeCents: totals.plannedIncome,
+        plannedExpenseCents: totals.plannedExpense,
+        goals: goals.map((goal) => {
+          const balanceKnown = goal.id !== "wedding" || weddingBalanceKnown;
+          const targetCents = goal.id === "wedding" ? parseMoneyToCents(targetAmount) ?? goal.targetCents : goal.targetCents;
+          const monthlyContributionCents = goal.id === "wedding"
+            ? parseMoneyToCents(contributionAmount) ?? goal.monthlyContributionCents
+            : goal.monthlyContributionCents;
+          const currentCents = goal.id === "wedding" && weddingBalanceKnown
+            ? weddingBalanceCents ?? 0
+            : goal.currentCents;
+          const suggestion = calculateGoalSuggestion({
+            ...goal,
+            targetCents,
+            currentCents: balanceKnown ? currentCents : 0,
+            monthlyContributionCents
+          });
+          return {
+            targetCents,
+            currentCents: balanceKnown ? currentCents : null,
+            monthlyContributionCents,
+            monthsRemaining: suggestion.monthsRemaining,
+            requiredMonthlyCents: balanceKnown ? suggestion.requiredMonthlyCents : null
+          };
+        })
+      });
+      setInsight(result);
+    } catch (reason) {
+      setInsightError(reason instanceof Error ? reason.message : "Não foi possível gerar os insights.");
+    } finally {
+      setGeneratingInsight(false);
+    }
+  };
 
   const updateWedding = (patch: Partial<FinancialGoal>) => setGoals((current) => current.map((goal) => goal.id === "wedding" ? { ...goal, ...patch } : goal));
   const save = () => {
@@ -687,8 +749,10 @@ function GoalsPage({ data, onSave }: { data: AppData; onSave: (goals: FinancialG
   const addGoal = (event: FormEvent) => {
     event.preventDefault();
     const targetCents = parseMoneyToCents(newGoalTarget);
+    const currentCents = newGoalCurrent.trim() ? parseMoneyToCents(newGoalCurrent) : 0;
     const monthlyContributionCents = newGoalContribution.trim() ? parseMoneyToCents(newGoalContribution) : 0;
     if (!newGoalName.trim() || targetCents === null || targetCents <= 0 ||
+        currentCents === null || currentCents < 0 ||
         monthlyContributionCents === null || monthlyContributionCents < 0) {
       setError("Informe um nome e uma meta válida maior que zero.");
       return;
@@ -697,7 +761,7 @@ function GoalsPage({ data, onSave }: { data: AppData; onSave: (goals: FinancialG
       id: crypto.randomUUID(),
       name: newGoalName.trim(),
       targetCents,
-      currentCents: 0,
+      currentCents,
       targetDate: newGoalDate,
       monthlyContributionCents,
       priority: "normal"
@@ -707,6 +771,7 @@ function GoalsPage({ data, onSave }: { data: AppData; onSave: (goals: FinancialG
     onSave(updatedGoals, weddingConfirmed);
     setNewGoalName("");
     setNewGoalTarget("");
+    setNewGoalCurrent("");
     setNewGoalContribution("");
     setNewGoalDate("");
     setShowNewGoal(false);
@@ -737,20 +802,63 @@ function GoalsPage({ data, onSave }: { data: AppData; onSave: (goals: FinancialG
         <label className="check-field"><input type="checkbox" checked={weddingConfirmed} onChange={(event) => setWeddingConfirmed(event.target.checked)} /><span>Confirmo que este saldo foi conciliado</span></label>
         <button className="button button-primary" onClick={save}>Salvar meta</button>
       </div>
+      <div className="goal-suggestion" aria-live="polite">
+        <div><b>Sugestão de aporte</b><p>{!weddingBalanceKnown
+          ? "Confirme o saldo acumulado desta meta para calcular um aporte mensal preciso."
+          : weddingSuggestion.targetReached
+          ? "Meta alcançada."
+          : weddingSuggestion.requiredMonthlyCents !== null
+            ? `Para atingir o objetivo no prazo, reserve ${formatMoney(weddingSuggestion.requiredMonthlyCents)} por mês, sem considerar rendimentos. ${weddingSuggestion.projectedMonths !== null ? `Com o aporte informado, a estimativa é de ${weddingSuggestion.projectedMonths} ${weddingSuggestion.projectedMonths === 1 ? "mês" : "meses"}.` : "Informe um aporte mensal para estimar o tempo."} ${weddingSuggestion.onTrack ? "O aporte está no ritmo necessário." : "O aporte está abaixo do necessário."}`
+            : weddingSuggestion.projectedMonths !== null
+              ? `Com o aporte informado, a meta leva aproximadamente ${weddingSuggestion.projectedMonths} ${weddingSuggestion.projectedMonths === 1 ? "mês" : "meses"}, sem considerar rendimentos. Informe um prazo para calcular o valor mensal recomendado.`
+              : "Informe um valor-alvo, confirme o saldo acumulado e defina um prazo futuro para calcular o aporte mensal recomendado."}</p></div>
+        {weddingBalanceKnown && weddingSuggestion.requiredMonthlyCents !== null && weddingSuggestion.requiredMonthlyCents > 0 &&
+          <button type="button" className="button button-outline button-small" onClick={() => setContributionAmount((weddingSuggestion.requiredMonthlyCents! / 100).toFixed(2).replace(".", ","))}>Usar sugestão</button>}
+      </div>
       {error && <p className="form-error" role="alert">{error}</p>}
+    </section>
+    <section className="panel ai-insights">
+      <div className="panel-heading section-heading"><div><h3>Insights financeiros com IA</h3><p>Análise complementar do fluxo de caixa de {monthLabel(month)} e das metas.</p></div><button className="button button-primary button-small" disabled={!serverMode || generatingInsight} onClick={() => void generateInsight()}>{generatingInsight ? "Analisando..." : insight ? "Gerar novamente" : "Gerar insights"}</button></div>
+      <p className="field-hint">Ao solicitar, somente totais mensais e valores/prazos das metas (sem descrições, nomes de contas ou nomes das metas) são enviados à Morph. A análise pode conter erros e não é aconselhamento financeiro.</p>
+      {!serverMode && <p className="field-hint">A geração de IA requer a versão conectada ao servidor e a configuração de MORPH_API_KEY.</p>}
+      {insight && <p className="ai-insight-result" role="status">{insight}</p>}
+      {insightError && <p className="form-error" role="alert">{insightError}</p>}
     </section>
     <section className="panel additional-goals">
       <div className="panel-heading section-heading"><div><h3>Outras metas</h3><p>Acompanhe objetivos além da meta prioritária.</p></div><button className="button button-primary button-small" onClick={() => setShowNewGoal((visible) => !visible)}>{showNewGoal ? "Cancelar" : "+ Nova meta"}</button></div>
       {showNewGoal && <form className="new-goal-form" onSubmit={addGoal}>
         <label className="field"><span>Nome da meta</span><input value={newGoalName} onChange={(event) => setNewGoalName(event.target.value)} placeholder="Ex.: Reserva de emergência" required /></label>
         <label className="field"><span>Valor-alvo</span><input value={newGoalTarget} onChange={(event) => setNewGoalTarget(event.target.value)} inputMode="decimal" placeholder="R$ 0,00" required /></label>
+        <label className="field"><span>Já acumulado</span><input value={newGoalCurrent} onChange={(event) => setNewGoalCurrent(event.target.value)} inputMode="decimal" placeholder="R$ 0,00" /></label>
         <label className="field"><span>Aporte mensal</span><input value={newGoalContribution} onChange={(event) => setNewGoalContribution(event.target.value)} inputMode="decimal" placeholder="Opcional" /></label>
         <label className="field"><span>Prazo</span><input type="date" value={newGoalDate} onChange={(event) => setNewGoalDate(event.target.value)} /></label>
+        <div className="goal-suggestion new-goal-suggestion">
+          <div><b>Sugestão de aporte</b><p>{newGoalSuggestion.targetReached
+            ? "Meta alcançada."
+            : newGoalSuggestion.requiredMonthlyCents !== null
+              ? `Reserve ${formatMoney(newGoalSuggestion.requiredMonthlyCents)} por mês para alcançar no prazo, sem considerar rendimentos.`
+              : newGoalSuggestion.projectedMonths !== null
+                ? `Com esse aporte, levará aproximadamente ${newGoalSuggestion.projectedMonths} ${newGoalSuggestion.projectedMonths === 1 ? "mês" : "meses"}. Informe um prazo para ver a sugestão mensal.`
+                : "Informe um valor-alvo e prazo futuro para calcular o aporte mensal."}</p></div>
+          {newGoalSuggestion.requiredMonthlyCents !== null && newGoalSuggestion.requiredMonthlyCents > 0 &&
+            <button type="button" className="button button-outline button-small" onClick={() => setNewGoalContribution((newGoalSuggestion.requiredMonthlyCents! / 100).toFixed(2).replace(".", ","))}>Usar sugestão</button>}
+        </div>
         <button className="button button-primary">Adicionar meta</button>
       </form>}
       {goals.filter((goal) => goal.id !== "wedding").length ? <div className="other-goal-list">{goals.filter((goal) => goal.id !== "wedding").map((goal) => {
         const percent = goal.targetCents ? Math.min((goal.currentCents / goal.targetCents) * 100, 100) : 0;
-        return <article className="other-goal-card" key={goal.id}><div><b>{goal.name}</b><button className="delete-link" onClick={() => removeGoal(goal.id)}>Remover</button></div><p>{formatMoney(goal.currentCents)} de {formatMoney(goal.targetCents)}</p><div className="progress-track"><div style={{ width: `${percent}%` }} /></div><small>{percent.toFixed(0)}% · aporte de {formatMoney(goal.monthlyContributionCents)}/mês{goal.targetDate ? ` · prazo ${shortDate(goal.targetDate)}` : ""}</small></article>;
+        const suggestion = calculateGoalSuggestion(goal);
+        const applySuggestion = () => {
+          if (suggestion.requiredMonthlyCents === null) return;
+          const updatedGoals = goals.map((item) => item.id === goal.id ? { ...item, monthlyContributionCents: suggestion.requiredMonthlyCents! } : item);
+          setGoals(updatedGoals);
+          onSave(updatedGoals, weddingConfirmed);
+        };
+        return <article className="other-goal-card" key={goal.id}><div><b>{goal.name}</b><button className="delete-link" onClick={() => removeGoal(goal.id)}>Remover</button></div><p>{formatMoney(goal.currentCents)} de {formatMoney(goal.targetCents)}</p><div className="progress-track"><div style={{ width: `${percent}%` }} /></div><small>{percent.toFixed(0)}% · aporte de {formatMoney(goal.monthlyContributionCents)}/mês{goal.targetDate ? ` · prazo ${shortDate(goal.targetDate)}` : ""}</small><div className="other-goal-suggestion">{suggestion.requiredMonthlyCents !== null
+          ? <><span>Sugestão: {formatMoney(suggestion.requiredMonthlyCents)}/mês{suggestion.projectedMonths !== null ? ` · aporte atual: cerca de ${suggestion.projectedMonths} ${suggestion.projectedMonths === 1 ? "mês" : "meses"}` : ""}{suggestion.onTrack ? " · no ritmo" : ""}</span>{suggestion.requiredMonthlyCents > 0 && <button className="text-button" onClick={applySuggestion}>Usar sugestão</button>}</>
+          : suggestion.projectedMonths !== null
+            ? <span>Com este aporte: cerca de {suggestion.projectedMonths} {suggestion.projectedMonths === 1 ? "mês" : "meses"}, sem rendimentos.</span>
+            : <span>Informe um prazo para calcular o aporte mensal sugerido.</span>}</div></article>;
       })}</div> : !showNewGoal && <EmptyState title="Nenhuma outra meta" detail="Adicione uma meta para acompanhar objetivos financeiros diferentes." />}
     </section>
   </div>;

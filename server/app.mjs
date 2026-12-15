@@ -5,9 +5,9 @@ import { rateLimit } from "express-rate-limit";
 import bcrypt from "bcryptjs";
 import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
-import { updateSchema } from "./schema.mjs";
+import { financialInsightsSchema, updateSchema } from "./schema.mjs";
 
-export function createApp({ repository, sessionStore, username, passwordHash, sessionSecret, publicOrigin, production, distPath }) {
+export function createApp({ repository, sessionStore, username, passwordHash, sessionSecret, publicOrigin, production, distPath, morphApiKey = process.env.MORPH_API_KEY }) {
   const app = express();
   app.disable("x-powered-by");
   if (production) app.set("trust proxy", 1);
@@ -54,6 +54,13 @@ export function createApp({ repository, sessionStore, username, passwordHash, se
     standardHeaders: "draft-8",
     legacyHeaders: false,
     message: { error: "Muitas tentativas. Tente novamente mais tarde." }
+  });
+  const insightsLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 6,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { error: "Limite de geração de insights atingido. Tente novamente mais tarde." }
   });
 
   app.post("/api/login", loginLimiter, async (req, res, next) => {
@@ -118,6 +125,53 @@ export function createApp({ repository, sessionStore, username, passwordHash, se
     } catch (error) {
       next(error);
     }
+  });
+  app.post("/api/insights", insightsLimiter, async (req, res) => {
+    if (!morphApiKey) return res.status(503).json({ error: "Insights com IA indisponíveis. Configure MORPH_API_KEY nos segredos do servidor." });
+    const parsed = financialInsightsSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Resumo financeiro inválido." });
+
+    let response;
+    try {
+      response = await fetch("https://api.morphllm.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${morphApiKey}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: "morph-glm53flash",
+          temperature: 0.2,
+          max_tokens: 450,
+          messages: [
+            {
+              role: "system",
+              content: "Você gera insights financeiros em português do Brasil, de forma breve e cuidadosa. Use somente os números recebidos. Apresente no máximo três observações práticas sobre fluxo de caixa e metas; se não houver dados suficientes, diga isso claramente. Não invente receitas, despesas, rendimentos ou fatos; não recomende produtos financeiros e não trate projeções como garantias. Isto é informação, não aconselhamento financeiro."
+            },
+            { role: "user", content: JSON.stringify(parsed.data) }
+          ]
+        }),
+        signal: AbortSignal.timeout(20000)
+      });
+    } catch (error) {
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        return res.status(504).json({ error: "A geração de insights excedeu o tempo limite. Tente novamente." });
+      }
+      return res.status(502).json({ error: "Não foi possível conectar ao serviço de insights. Tente novamente." });
+    }
+
+    if (!response.ok) return res.status(502).json({ error: "O serviço de insights não concluiu a solicitação. Tente novamente mais tarde." });
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      return res.status(502).json({ error: "O serviço de insights retornou uma resposta inválida." });
+    }
+    const insight = result?.choices?.[0]?.message?.content;
+    if (typeof insight !== "string" || !insight.trim()) {
+      return res.status(502).json({ error: "O serviço de insights não retornou uma análise válida." });
+    }
+    res.json({ insight: insight.trim().slice(0, 2000) });
   });
   app.put("/api/data", async (req, res, next) => {
     const parsed = updateSchema.safeParse(req.body);

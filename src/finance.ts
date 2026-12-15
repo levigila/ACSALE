@@ -133,6 +133,42 @@ export function getWeddingProgress(goal: FinancialGoal, confirmedBalance: boolea
   };
 }
 
+export function calculateGoalSuggestion(
+  goal: Pick<FinancialGoal, "targetCents" | "currentCents" | "targetDate" | "monthlyContributionCents">,
+  asOf = new Date()
+) {
+  const remainingCents = Math.max(goal.targetCents - goal.currentCents, 0);
+  const [targetYear, targetMonth, targetDay] = goal.targetDate.split("-").map(Number);
+  const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(goal.targetDate)
+    ? new Date(targetYear, targetMonth - 1, targetDay)
+    : null;
+  const validTargetDate = targetDate && !Number.isNaN(targetDate.getTime()) &&
+    targetDate.getFullYear() === targetYear && targetDate.getMonth() === targetMonth - 1 &&
+    targetDate.getDate() === targetDay ? targetDate : null;
+  const deadlineReached = validTargetDate !== null && validTargetDate < new Date(asOf.getFullYear(), asOf.getMonth(), asOf.getDate());
+  const targetReached = goal.targetCents > 0 && remainingCents === 0;
+  const monthsRemaining = validTargetDate && !deadlineReached
+    ? (validTargetDate.getFullYear() - asOf.getFullYear()) * 12 + validTargetDate.getMonth() - asOf.getMonth() + 1
+    : null;
+  const requiredMonthlyCents = monthsRemaining && remainingCents
+    ? Math.ceil(remainingCents / monthsRemaining)
+    : targetReached ? 0 : null;
+  const projectedMonths = targetReached
+    ? 0
+    : goal.targetCents > 0 && goal.monthlyContributionCents > 0
+      ? Math.ceil(remainingCents / goal.monthlyContributionCents)
+      : null;
+
+  return {
+    remainingCents,
+    targetReached,
+    monthsRemaining,
+    requiredMonthlyCents,
+    projectedMonths,
+    onTrack: requiredMonthlyCents !== null && goal.monthlyContributionCents >= requiredMonthlyCents
+  };
+}
+
 export function detectReconciliationIssues(entries: Entry[]) {
   const issues: { id: string; title: string; detail: string; severity: "warning" | "info" }[] = [];
   const incomplete = entries.filter((entry) => entry.confidence === "pending");

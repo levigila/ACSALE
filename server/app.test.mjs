@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import session from "express-session";
 import request from "supertest";
 import bcrypt from "bcryptjs";
@@ -11,6 +11,10 @@ const origin = "http://localhost:3000";
 const password = "test-password-not-real";
 let app;
 let repository;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 beforeEach(async () => {
   const db = newDb();
@@ -26,7 +30,8 @@ beforeEach(async () => {
     sessionSecret: "test-secret-that-is-long-enough-for-session",
     publicOrigin: origin,
     production: false,
-    distPath: process.cwd()
+    distPath: process.cwd(),
+    morphApiKey: "test-morph-key"
   });
 });
 
@@ -37,6 +42,7 @@ async function login(agent) {
 describe("authenticated financial storage", () => {
   it("denies unauthenticated access and rejects a different origin", async () => {
     expect((await request(app).get("/api/data")).status).toBe(401);
+    expect((await request(app).post("/api/insights").set("Origin", origin).send({})).status).toBe(401);
     expect((await request(app).post("/api/password").set("Origin", origin).send({
       currentPassword: password,
       newPassword: "new-secure-password-2026"
@@ -69,6 +75,7 @@ describe("authenticated financial storage", () => {
       dueDay: null,
       owner: "Pessoal"
     });
+
     data.couple = { incomeOne: "1000,00", incomeTwo: "", essentials: "", saving: "", leisure: "" };
     data.entries = ["personal", "partner", "shared"].map((scope, index) => ({
       id: `entry-${scope}`,
@@ -97,6 +104,72 @@ describe("authenticated financial storage", () => {
     expect(stored.body.data.entries.map((entry) => entry.scope)).toEqual(["personal", "partner", "shared"]);
     expect(stored.headers["cache-control"]).toContain("no-store");
     expect((await agent.put("/api/data").set("Origin", origin).send({ version: 0, data })).status).toBe(409);
+  });
+
+  it("generates insights from validated aggregate data without sending transaction details", async () => {
+    const fetchMock = vi.fn(async (_url, _options) => new Response(JSON.stringify({
+      choices: [{ message: { content: "Seu fluxo realizado foi equilibrado; avalie o aporte necessário para a meta." } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const agent = request.agent(app);
+    await login(agent);
+    const summary = {
+      period: "2026-12",
+      settledIncomeCents: 150000,
+      settledExpenseCents: 90000,
+      plannedIncomeCents: 0,
+      plannedExpenseCents: 12000,
+      goals: [{
+        targetCents: 500000,
+        currentCents: 100000,
+        monthlyContributionCents: 20000,
+        monthsRemaining: 12,
+        requiredMonthlyCents: 33334
+      }]
+    };
+
+    const response = await agent.post("/api/insights").set("Origin", origin).send(summary);
+    expect(response.status).toBe(200);
+    expect(response.body.insight).toContain("fluxo realizado");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://api.morphllm.com/v1/chat/completions");
+    expect(options.headers.Authorization).toMatch(/^Bearer /);
+    const prompt = JSON.parse(options.body);
+    expect(prompt.model).toBe("morph-glm53flash");
+    expect(prompt.messages[1].content).toContain('"settledIncomeCents":150000');
+    expect(prompt.messages[1].content).not.toContain("description");
+    expect(prompt.messages[1].content).not.toContain("account");
+  });
+
+  it("rejects malformed summaries and reports when the Morph secret is not configured", async () => {
+    const agent = request.agent(app);
+    await login(agent);
+    expect((await agent.post("/api/insights").set("Origin", origin).send({ period: "bad" })).status).toBe(400);
+
+    const disabledApp = createApp({
+      repository,
+      sessionStore: new session.MemoryStore(),
+      username: "test-user",
+      passwordHash: await bcrypt.hash(password, 4),
+      sessionSecret: "test-secret-that-is-long-enough-for-session",
+      publicOrigin: origin,
+      production: false,
+      distPath: process.cwd(),
+      morphApiKey: ""
+    });
+    const disabledAgent = request.agent(disabledApp);
+    await login(disabledAgent);
+    const response = await disabledAgent.post("/api/insights").set("Origin", origin).send({
+      period: "2026-12",
+      settledIncomeCents: 0,
+      settledExpenseCents: 0,
+      plannedIncomeCents: 0,
+      plannedExpenseCents: 0,
+      goals: []
+    });
+    expect(response.status).toBe(503);
+    expect(response.body.error).toContain("MORPH_API_KEY");
   });
 
   it("changes the admin password only after authentication and persists the new hash", async () => {

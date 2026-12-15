@@ -544,6 +544,11 @@ h1 { font-size: 32px; }
 .card-limit strong { font-size: 12px; }
 .goal-feature-stats span, .goal-progress, .goal-footer > span { font-size: 11px; }
 .goal-feature-stats strong { font-size: 17px; }
+.goal-suggestion { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 16px; padding: 14px 16px; border: 1px solid #dfe7fc; border-radius: 9px; background: #f7f9ff; }
+.goal-suggestion b { color: #3e4c64; font-size: 13px; }
+.goal-suggestion p { margin: 4px 0 0; color: #6b7890; font-size: 12px; line-height: 1.5; }
+.ai-insights .field-hint { margin: 10px 0 0; font-size: 11px; }
+.ai-insight-result { margin: 14px 0 0; padding: 14px; border: 1px solid #e6ebf5; border-radius: 8px; color: #46556f; background: #f9faff; font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
 .projection-row { font-size: 11px; }
 .projection-row > span b { font-size: 12px; }
 .scenario-card h3 { font-size: 14px; }
@@ -594,12 +599,14 @@ h1 { font-size: 32px; }
 .balance-unknown small { max-width: 230px; line-height: 1.5; }
 .new-goal-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; margin: 8px 0 18px; padding: 16px; border: 1px solid #edf0f5; border-radius: 9px; background: #fbfcfe; }
 .new-goal-form > button { align-self: end; }
+.new-goal-suggestion { grid-column: 1 / -1; margin-top: 0; }
 .other-goal-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .other-goal-card { padding: 15px; border: 1px solid #edf0f5; border-radius: 9px; }
 .other-goal-card > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .other-goal-card b { color: #3e4c64; font-size: 14px; overflow-wrap: anywhere; }
 .other-goal-card p { margin: 10px 0 0; color: #65728a; font-size: 12px; }
 .other-goal-card small { display: block; margin-top: 7px; color: #8994a6; font-size: 11px; }
+.other-goal-suggestion { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-top: 10px; color: #596a86; font-size: 11px; }
 
 @media (max-width: 900px) {
   .topbar { height: 64px; }
@@ -615,4 +622,6 @@ h1 { font-size: 32px; }
   .movement-tabs { gap: 0; padding: 10px 8px 0; }
   .movement-tab { flex: 1; justify-content: center; gap: 6px; min-height: 44px; padding: 0 6px; font-size: 12px; }
   .new-goal-form, .other-goal-list { grid-template-columns: 1fr; }
+  .new-goal-suggestion { grid-column: auto; }
+  .goal-suggestion { align-items: flex-start; flex-direction: column; }
 }

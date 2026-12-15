@@ -28,7 +28,8 @@ const app = createApp({
   sessionSecret: config.sessionSecret,
   publicOrigin: config.publicOrigin,
   production: config.production,
-  distPath
+  distPath,
+  morphApiKey: process.env.MORPH_API_KEY
 });
 const server = app.listen(config.port, "0.0.0.0", () => console.log("ACSALE iniciado."));
 for (const signal of ["SIGINT", "SIGTERM"]) {

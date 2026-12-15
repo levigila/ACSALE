@@ -73,3 +73,18 @@ export const updateSchema = z.object({
   version: z.number().int().safe().nonnegative(),
   data: documentSchema
 }).strict();
+
+export const financialInsightsSchema = z.object({
+  period: z.string().regex(/^\d{4}-\d{2}$/),
+  settledIncomeCents: cents.nonnegative(),
+  settledExpenseCents: cents.nonnegative(),
+  plannedIncomeCents: cents.nonnegative(),
+  plannedExpenseCents: cents.nonnegative(),
+  goals: z.array(z.object({
+    targetCents: cents.nonnegative(),
+    currentCents: cents.nonnegative().nullable(),
+    monthlyContributionCents: cents.nonnegative(),
+    monthsRemaining: z.number().int().min(0).max(1200).nullable(),
+    requiredMonthlyCents: cents.nonnegative().nullable()
+  }).strict()).max(50)
+}).strict();
