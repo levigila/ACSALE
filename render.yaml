@@ -19,3 +19,11 @@ services:
         value: admin
       - key: ADMIN_PASSWORD
         generateValue: true
+      - key: ALERTS_JOB_SECRET
+        sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false

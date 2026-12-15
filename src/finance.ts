@@ -15,6 +15,40 @@ export interface Entry {
   confidence: DataConfidence;
   scope: FinancialScope;
   note: string;
+  recurringBillId?: string;
+  goalAllocations?: GoalAllocation[];
+}
+
+export interface GoalAllocation {
+  destinationType: "goal" | "reserve";
+  destinationId: string;
+  amountCents: number;
+}
+
+export interface RecurringBill {
+  id: string;
+  name: string;
+  amountCents: number | null;
+  category: string;
+  account: string;
+  dueDay: number | null;
+  endDate: string;
+  essential: boolean;
+  automaticDebit: boolean;
+  notificationsEnabled: boolean;
+  reminderDays: number[];
+}
+
+export interface FinancialNotification {
+  id: string;
+  alertKey: string;
+  type: "due" | "weekly" | "reserve" | "goal";
+  severity: "info" | "warning" | "critical";
+  title: string;
+  body: string;
+  createdAt: string;
+  readAt: string | null;
+  targetPage: "entries" | "accounts" | "goals";
 }
 
 export interface FinancialGoal {
@@ -35,6 +69,9 @@ export interface Account {
   openingBalanceCents: number | null;
   balanceDate: string;
   owner: string;
+  isEmergencyReserve?: boolean;
+  notificationsEnabled?: boolean;
+  reminderDays?: number[];
 }
 
 export interface Card {
@@ -64,6 +101,8 @@ export interface AppData {
   categories: string[];
   weddingAmountConfirmed: boolean;
   couple?: CouplePlan;
+  recurringBills: RecurringBill[];
+  reserveTargetCents: number;
 }
 
 export const STORAGE_KEY = "acsale.v1";
@@ -77,7 +116,15 @@ export const initialData: AppData = {
   cards: [],
   categories: ["Salário", "Renda extra", "Décimo terceiro", "Moradia", "Alimentação", "Transporte", "Saúde", "Educação", "Cartão de crédito", "Assinaturas", "Casamento", "Celular", "Seguro do carro", "Outros"],
   weddingAmountConfirmed: false,
-  couple: { incomeOne: "", incomeTwo: "", essentials: "", saving: "", leisure: "" }
+  couple: { incomeOne: "", incomeTwo: "", essentials: "", saving: "", leisure: "" },
+  recurringBills: [
+    { id: "essential-postgrad", name: "Pós-graduação", amountCents: null, category: "Educação", account: "", dueDay: null, endDate: "", essential: true, automaticDebit: false, notificationsEnabled: true, reminderDays: [7, 3, 1, 0] },
+    { id: "essential-car-insurance", name: "Seguro do carro", amountCents: null, category: "Seguro do carro", account: "", dueDay: null, endDate: "", essential: true, automaticDebit: false, notificationsEnabled: true, reminderDays: [7, 3, 1, 0] },
+    { id: "essential-phone", name: "Celular", amountCents: null, category: "Celular", account: "", dueDay: null, endDate: "", essential: true, automaticDebit: false, notificationsEnabled: true, reminderDays: [7, 3, 1, 0] },
+    { id: "essential-vivo", name: "VIVO", amountCents: null, category: "Outros", account: "", dueDay: null, endDate: "", essential: true, automaticDebit: false, notificationsEnabled: true, reminderDays: [7, 3, 1, 0] },
+    { id: "essential-avia", name: "AVIA", amountCents: null, category: "Outros", account: "", dueDay: null, endDate: "", essential: true, automaticDebit: false, notificationsEnabled: true, reminderDays: [7, 3, 1, 0] }
+  ],
+  reserveTargetCents: 137200
 };
 
 export function parseMoneyToCents(value: string): number | null {
@@ -114,6 +161,13 @@ export function calculateAccountBalance(account: Account, entries: Entry[]): num
     .filter((entry) => entry.account === account.name && entry.status === "settled" && entry.date > account.balanceDate)
     .reduce((sum, entry) => sum + (entry.kind === "income" ? entry.amountCents : -entry.amountCents), 0);
   return account.openingBalanceCents + movementCents;
+}
+
+export function calculateThreeMonthReserveTarget(bills: RecurringBill[], asOf = new Date()): number | null {
+  const date = `${asOf.getFullYear()}-${String(asOf.getMonth() + 1).padStart(2, "0")}-${String(asOf.getDate()).padStart(2, "0")}`;
+  const activeEssentials = bills.filter((bill) => bill.essential && (!bill.endDate || bill.endDate >= date));
+  if (!activeEssentials.length || activeEssentials.some((bill) => bill.amountCents === null)) return null;
+  return activeEssentials.reduce((sum, bill) => sum + (bill.amountCents ?? 0), 0) * 3;
 }
 
 export function getWeddingProgress(goal: FinancialGoal, confirmedBalance: boolean) {
@@ -211,7 +265,7 @@ export function loadAppData(storage: Pick<Storage, "getItem">): AppData {
     throw error;
   }
   if (!isAppData(parsed)) throw new Error("Os dados salvos do ACSALE estão em formato inválido. Preserve uma cópia local antes de reiniciar o armazenamento.");
-  return parsed;
+  return normalizeAppData(parsed);
 }
 
 export function saveAppData(storage: Pick<Storage, "setItem">, data: AppData): void {
@@ -227,7 +281,18 @@ export function isAppData(value: unknown): value is AppData {
     Array.isArray(candidate.cards) && candidate.cards.every(isCard) &&
     Array.isArray(candidate.categories) && candidate.categories.every((category) => typeof category === "string") &&
     typeof candidate.weddingAmountConfirmed === "boolean" &&
-    (candidate.couple === undefined || isCouplePlan(candidate.couple));
+    (candidate.couple === undefined || isCouplePlan(candidate.couple)) &&
+    (candidate.recurringBills === undefined || (Array.isArray(candidate.recurringBills) && candidate.recurringBills.every(isRecurringBill))) &&
+    (candidate.reserveTargetCents === undefined || (isCents(candidate.reserveTargetCents) && candidate.reserveTargetCents >= 0));
+}
+
+export function normalizeAppData(value: AppData): AppData {
+  return {
+    ...structuredClone(initialData),
+    ...value,
+    recurringBills: value.recurringBills ?? structuredClone(initialData.recurringBills),
+    reserveTargetCents: value.reserveTargetCents ?? initialData.reserveTargetCents
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -249,7 +314,25 @@ function isEntry(value: unknown): value is Entry {
     isText(value.category) && isText(value.description) && isText(value.account) &&
     (value.status === "planned" || value.status === "settled") &&
     ["confirmed", "estimated", "pending", "historical", "simulated"].includes(String(value.confidence)) &&
-    ["personal", "shared", "partner"].includes(String(value.scope)) && isText(value.note);
+    ["personal", "shared", "partner"].includes(String(value.scope)) && isText(value.note) &&
+    (value.recurringBillId === undefined || isText(value.recurringBillId)) &&
+    (value.goalAllocations === undefined || (Array.isArray(value.goalAllocations) && value.goalAllocations.every(isGoalAllocation)));
+}
+
+function isGoalAllocation(value: unknown): value is GoalAllocation {
+  return isRecord(value) && (value.destinationType === "goal" || value.destinationType === "reserve") &&
+    isText(value.destinationId) && isCents(value.amountCents) && value.amountCents > 0;
+}
+
+function isRecurringBill(value: unknown): value is RecurringBill {
+  if (!isRecord(value)) return false;
+  return isText(value.id) && isText(value.name) &&
+    (value.amountCents === null || (isCents(value.amountCents) && value.amountCents > 0)) &&
+    isText(value.category) && isText(value.account) &&
+    (value.dueDay === null || (Number.isInteger(value.dueDay) && Number(value.dueDay) >= 1 && Number(value.dueDay) <= 31)) &&
+    isText(value.endDate) && typeof value.essential === "boolean" &&
+    typeof value.automaticDebit === "boolean" && typeof value.notificationsEnabled === "boolean" &&
+    Array.isArray(value.reminderDays) && value.reminderDays.every((day) => [0, 1, 3, 7].includes(Number(day)));
 }
 
 function isGoal(value: unknown): value is FinancialGoal {
@@ -264,7 +347,10 @@ function isAccount(value: unknown): value is Account {
   if (!isRecord(value)) return false;
   return isText(value.id) && isText(value.name) && isText(value.institution) && isText(value.type) &&
     (value.openingBalanceCents === null || isCents(value.openingBalanceCents)) &&
-    isText(value.balanceDate) && isText(value.owner);
+    isText(value.balanceDate) && isText(value.owner) &&
+    (value.isEmergencyReserve === undefined || typeof value.isEmergencyReserve === "boolean") &&
+    (value.notificationsEnabled === undefined || typeof value.notificationsEnabled === "boolean") &&
+    (value.reminderDays === undefined || (Array.isArray(value.reminderDays) && value.reminderDays.every((day) => [0, 1, 3, 7].includes(Number(day)))));
 }
 
 function isCard(value: unknown): value is Card {

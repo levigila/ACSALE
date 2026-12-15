@@ -4,6 +4,7 @@ import {
   calculateAccountBalance,
   calculateGoalSuggestion,
   calculateMonth,
+  calculateThreeMonthReserveTarget,
   detectReconciliationIssues,
   initialData,
   isAppData,
@@ -83,6 +84,18 @@ describe("account balance", () => {
     expect(calculateAccountBalance(account, entries)).toBe(125000);
     expect(calculateAccountBalance({ ...account, openingBalanceCents: null }, entries)).toBeNull();
     expect(calculateAccountBalance({ ...account, balanceDate: "" }, entries)).toBeNull();
+  });
+});
+
+describe("emergency reserve targets", () => {
+  it("calculates a three-month reserve only when all active essential amounts are known", () => {
+    const bills = [
+      { ...initialData.recurringBills[0], amountCents: 50000 },
+      { ...initialData.recurringBills[1], amountCents: 25000 },
+      { ...initialData.recurringBills[2], amountCents: 10000, endDate: "2026-12-01" }
+    ];
+    expect(calculateThreeMonthReserveTarget(bills, new Date(2026, 11, 15))).toBe(225000);
+    expect(calculateThreeMonthReserveTarget(initialData.recurringBills, new Date(2026, 11, 15))).toBeNull();
   });
 });
 
@@ -169,5 +182,8 @@ describe("local persistence", () => {
       owner: "Pessoal"
     });
     expect(isAppData(legacy)).toBe(true);
+    const loaded = loadAppData({ getItem: () => JSON.stringify(legacy) });
+    expect(loaded.recurringBills).toEqual(initialData.recurringBills);
+    expect(loaded.reserveTargetCents).toBe(137200);
   });
 });

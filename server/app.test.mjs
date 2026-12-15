@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import session from "express-session";
 import request from "supertest";
 import bcrypt from "bcryptjs";
+import { generateVAPIDKeys } from "web-push";
 import { newDb } from "pg-mem";
 import { createApp } from "./app.mjs";
 import { createRepository, initializeDatabase } from "./repository.mjs";
@@ -31,7 +32,8 @@ beforeEach(async () => {
     publicOrigin: origin,
     production: false,
     distPath: process.cwd(),
-    morphApiKey: "test-morph-key"
+    morphApiKey: "test-morph-key",
+    alertsJobSecret: "test-alert-job-secret"
   });
 });
 
@@ -235,5 +237,93 @@ describe("authenticated financial storage", () => {
     expect((await repository.read()).data).toBeNull();
     expect((await agent.post("/api/logout").set("Origin", origin).send({})).status).toBe(200);
     expect((await agent.get("/api/data")).status).toBe(401);
+  });
+
+  it("protects the daily job and processes each local date only once", async () => {
+    const url = "/jobs/alertas-diarios";
+    expect((await request(app).post(url).send({})).status).toBe(401);
+    expect((await request(app).post(url).set("Authorization", "Bearer wrong").send({})).status).toBe(401);
+
+    const first = await request(app).post(url).set("Authorization", "Bearer test-alert-job-secret").send({});
+    expect(first.status).toBe(200);
+    expect(first.body.processed).toBe(true);
+    expect(first.body.alertsCreated).toBe(0);
+
+    const repeated = await request(app).post(url).set("Authorization", "Bearer test-alert-job-secret").send({});
+    expect(repeated.status).toBe(200);
+    expect(repeated.body.processed).toBe(false);
+  });
+
+  it("serves authenticated notifications and marks them as read", async () => {
+    const created = await repository.createDailyAlertRun("2026-12-15", [{
+      alertKey: "test:alert",
+      type: "due",
+      severity: "warning",
+      title: "Conta próxima",
+      body: "Vence amanhã.",
+      targetPage: "entries"
+    }]);
+    const agent = request.agent(app);
+    expect((await agent.get("/api/notifications")).status).toBe(401);
+    await login(agent);
+
+    const listed = await agent.get("/api/notifications");
+    expect(listed.status).toBe(200);
+    expect(listed.body.notifications).toHaveLength(1);
+    expect(listed.body.notifications[0].alertKey).toBe("test:alert");
+
+    const updated = await agent.patch(`/api/notifications/${created.inserted[0].id}`).set("Origin", origin).send({});
+    expect(updated.status).toBe(200);
+    expect((await agent.get("/api/notifications")).body.notifications[0].readAt).toBeTruthy();
+  });
+
+  it("rejects income allocations that do not exactly match the entry total", async () => {
+    const agent = request.agent(app);
+    await login(agent);
+    const data = structuredClone(initialData);
+    data.entries = [{
+      id: "income-allocation",
+      date: "2026-12-15",
+      kind: "income",
+      amountCents: 10000,
+      category: "Renda extra",
+      description: "Venda",
+      account: "A confirmar",
+      status: "planned",
+      confidence: "confirmed",
+      scope: "personal",
+      note: "",
+      goalAllocations: [{ destinationType: "goal", destinationId: "wedding", amountCents: 9999 }]
+    }];
+    const response = await agent.put("/api/data").set("Origin", origin).send({ version: 0, data });
+    expect(response.status).toBe(400);
+    expect((await repository.read()).data).toBeNull();
+  });
+
+  it("validates and stores push subscriptions only when VAPID is configured", async () => {
+    const keys = generateVAPIDKeys();
+    const pushApp = createApp({
+      repository,
+      sessionStore: new session.MemoryStore(),
+      username: "test-user",
+      passwordHash: await bcrypt.hash(password, 4),
+      sessionSecret: "test-secret-that-is-long-enough-for-session",
+      publicOrigin: origin,
+      production: false,
+      distPath: process.cwd(),
+      alertsJobSecret: "test-alert-job-secret",
+      vapidPublicKey: keys.publicKey,
+      vapidPrivateKey: keys.privateKey,
+      vapidSubject: "mailto:test@example.com"
+    });
+    const agent = request.agent(pushApp);
+    await login(agent);
+    expect((await agent.get("/api/push/public-key")).body.publicKey).toBe(keys.publicKey);
+    const saved = await agent.put("/api/push-subscriptions").set("Origin", origin).send({
+      endpoint: "https://push.example.net/subscription/1",
+      keys: { p256dh: "abcdefghijklmnopqrstuvwx1234567890", auth: "abcdefghijklmnop123456" }
+    });
+    expect(saved.status).toBe(201);
+    expect((await agent.get("/api/push-subscriptions")).body.endpoints).toEqual(["https://push.example.net/subscription/1"]);
   });
 });

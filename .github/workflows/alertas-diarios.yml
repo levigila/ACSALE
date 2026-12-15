@@ -1,0 +1,30 @@
+name: Alertas financeiros diários
+
+on:
+  schedule:
+    - cron: "30 10 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: alertas-diarios
+  cancel-in-progress: false
+
+jobs:
+  send-alerts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Chamar o serviço de alertas
+        env:
+          ALERTS_JOB_SECRET: ${{ secrets.ALERTS_JOB_SECRET }}
+          SERVICE_URL: https://acsale.onrender.com
+        run: |
+          test -n "$ALERTS_JOB_SECRET" || { echo "Configure o secret ALERTS_JOB_SECRET no GitHub."; exit 1; }
+          curl --fail-with-body --silent --show-error \
+            --max-time 60 \
+            --request POST "$SERVICE_URL/jobs/alertas-diarios" \
+            --header "Authorization: Bearer $ALERTS_JOB_SECRET" \
+            --header "Content-Type: application/json" \
+            --data '{}'

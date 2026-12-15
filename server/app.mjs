@@ -5,9 +5,25 @@ import { rateLimit } from "express-rate-limit";
 import bcrypt from "bcryptjs";
 import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
-import { financialInsightsSchema, updateSchema } from "./schema.mjs";
+import { sendNotification, setVapidDetails } from "web-push";
+import { createDailyAlerts } from "./alerts.mjs";
+import { financialInsightsSchema, pushSubscriptionRemovalSchema, pushSubscriptionSchema, updateSchema } from "./schema.mjs";
 
-export function createApp({ repository, sessionStore, username, passwordHash, sessionSecret, publicOrigin, production, distPath, morphApiKey = process.env.MORPH_API_KEY }) {
+export function createApp({
+  repository,
+  sessionStore,
+  username,
+  passwordHash,
+  sessionSecret,
+  publicOrigin,
+  production,
+  distPath,
+  morphApiKey = process.env.MORPH_API_KEY,
+  alertsJobSecret = process.env.ALERTS_JOB_SECRET,
+  vapidPublicKey = process.env.VAPID_PUBLIC_KEY,
+  vapidPrivateKey = process.env.VAPID_PRIVATE_KEY,
+  vapidSubject = process.env.VAPID_SUBJECT
+}) {
   const app = express();
   app.disable("x-powered-by");
   if (production) app.set("trust proxy", 1);
@@ -61,6 +77,71 @@ export function createApp({ repository, sessionStore, username, passwordHash, se
     standardHeaders: "draft-8",
     legacyHeaders: false,
     message: { error: "Limite de geração de insights atingido. Tente novamente mais tarde." }
+  });
+  const alertJobLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 20,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { error: "Limite de execução do job atingido." }
+  });
+  const pushConfigured = Boolean(vapidPublicKey && vapidPrivateKey && vapidSubject);
+  if (pushConfigured) setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
+
+  app.post("/jobs/alertas-diarios", alertJobLimiter, async (req, res, next) => {
+    if (!alertsJobSecret) return res.status(503).json({ error: "O segredo do job de alertas não está configurado no servidor." });
+    const supplied = Buffer.from(req.get("authorization") ?? "");
+    const expected = Buffer.from(`Bearer ${alertsJobSecret}`);
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      return res.status(401).json({ error: "Segredo do job inválido ou ausente." });
+    }
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Recife",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+      }).formatToParts(new Date());
+      const datePart = (type) => parts.find((part) => part.type === type)?.value;
+      const runDate = `${datePart("year")}-${datePart("month")}-${datePart("day")}`;
+      const document = await repository.read();
+      const alerts = document.data ? createDailyAlerts(document.data, runDate) : [];
+      const run = await repository.createDailyAlertRun(runDate, alerts);
+      let pushSent = 0;
+      if (run.processed && run.inserted.length && pushConfigured) {
+        const subscriptions = await repository.listPushSubscriptions();
+        for (const subscription of subscriptions) {
+          let expired = false;
+          for (const alert of run.inserted) {
+            try {
+              await sendNotification(subscription, JSON.stringify({
+                title: alert.title,
+                body: "Abra o ACSALE para ver os detalhes do alerta.",
+                url: `/?notificationPage=${alert.targetPage}`
+              }));
+              pushSent += 1;
+            } catch (error) {
+              if (error && (error.statusCode === 404 || error.statusCode === 410)) {
+                await repository.deletePushSubscription(subscription.endpoint);
+                expired = true;
+                break;
+              }
+              const statusCode = error && Number.isInteger(error.statusCode) ? error.statusCode : "desconhecido";
+              console.error("Falha ao enviar notificação push. Código HTTP:", statusCode);
+            }
+          }
+          if (expired) continue;
+        }
+      }
+      res.json({
+        date: runDate,
+        processed: run.processed,
+        alertsCreated: run.inserted.length,
+        pushSent
+      });
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.post("/api/login", loginLimiter, async (req, res, next) => {
@@ -122,6 +203,56 @@ export function createApp({ repository, sessionStore, username, passwordHash, se
   app.get("/api/data", async (_req, res, next) => {
     try {
       res.json(await repository.read());
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.get("/api/notifications", async (_req, res, next) => {
+    try {
+      res.json({ notifications: await repository.listNotifications() });
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.patch("/api/notifications/:id", async (req, res, next) => {
+    if (!req.params.id || req.params.id.length > 128) return res.status(400).json({ error: "Identificador de notificação inválido." });
+    try {
+      const updated = await repository.markNotificationRead(req.params.id);
+      if (!updated) return res.status(404).json({ error: "Notificação não encontrada." });
+      res.json({ read: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.get("/api/push/public-key", (_req, res) => {
+    if (!pushConfigured) return res.status(503).json({ error: "Notificações push não estão configuradas no servidor." });
+    res.json({ publicKey: vapidPublicKey });
+  });
+  app.get("/api/push-subscriptions", async (_req, res, next) => {
+    try {
+      const subscriptions = await repository.listPushSubscriptions();
+      res.json({ endpoints: subscriptions.map((item) => item.endpoint) });
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.put("/api/push-subscriptions", async (req, res, next) => {
+    if (!pushConfigured) return res.status(503).json({ error: "Notificações push não estão configuradas no servidor." });
+    const parsed = pushSubscriptionSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Inscrição push inválida." });
+    try {
+      await repository.savePushSubscription(parsed.data);
+      res.status(201).json({ subscribed: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.delete("/api/push-subscriptions", async (req, res, next) => {
+    const parsed = pushSubscriptionRemovalSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Inscrição push inválida." });
+    try {
+      await repository.deletePushSubscription(parsed.data.endpoint);
+      res.json({ subscribed: false });
     } catch (error) {
       next(error);
     }
