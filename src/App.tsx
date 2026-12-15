@@ -488,7 +488,7 @@ function PasswordDialog({ onClose, onSave }: { onClose: () => void; onSave: (cur
     }
   };
   return <Modal title="Trocar senha" onClose={onClose}><form className="dialog-form" onSubmit={(event) => void submit(event)}>
-    <p className="field-hint">A nova senha precisa ter de 16 a 72 bytes. Esta opção exige que você saiba sua senha atual.</p>
+    <p className="field-hint">Digite uma senha normal escolhida por você, não um hash. Ela precisa ter de 16 a 72 bytes; informe também sua senha atual para confirmar a troca.</p>
     <label className="field"><span>Senha atual</span><input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
     <label className="field"><span>Nova senha</span><input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
     <label className="field"><span>Confirme a nova senha</span><input type="password" autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} required /></label>
