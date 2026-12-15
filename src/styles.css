@@ -16,7 +16,7 @@
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; min-height: 100vh; }
+body { margin: 0; min-width: 0; min-height: 100vh; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid rgba(83, 117, 233, .26); outline-offset: 2px; }
@@ -491,7 +491,13 @@ td { padding: 12px 13px; border-top: 1px solid #f1f3f7; color: #68758a; font-siz
   .topbar-actions { gap: 10px; }
   .save-status { display: none; }
   .month-picker input { width: 128px; }
+  .heading-actions { align-items: stretch; flex-direction: column; }
+  .heading-actions .month-picker input, .heading-actions .button { width: 100%; max-width: none; }
   .heading-actions .button { padding: 0 9px; font-size: 9px; }
+  .table-panel .toolbar-actions { flex-direction: column; }
+  .table-panel .search-field, .table-panel .select-field, .table-panel .toolbar-actions > .button { width: 100%; }
+  .table-panel .select-field { justify-content: space-between; }
+  .table-panel .select-field select { flex: 1; }
   .metric-card > strong { font-size: 13px; }
   .metric-title { font-size: 8px; }
   .welcome-art { width: 24%; opacity: .25; }
@@ -504,4 +510,109 @@ td { padding: 12px 13px; border-top: 1px solid #f1f3f7; color: #68758a; font-siz
   .recon-issue { flex-wrap: wrap; }
   .recon-issue > div { width: calc(100% - 35px); }
   .recon-issue .text-button { margin-left: 31px; }
+}
+
+.workspace-switch b, .profile-button b, .nav-item, .breadcrumb, .save-status { font-size: 13px; }
+.workspace-switch small, .profile-button small, .privacy-chip, .eyebrow, .month-picker, .field-hint { font-size: 11px; }
+.nav-group > p { font-size: 10px; }
+.nav-item { min-height: 44px; }
+.topbar { height: 70px; }
+.icon-button { width: 40px; height: 40px; }
+.page-content { padding-top: 38px; }
+h1 { font-size: 32px; }
+.page-subtitle { font-size: 14px; }
+.button { min-height: 46px; padding-right: 17px; padding-left: 17px; font-size: 13px; }
+.button-small { min-height: 40px; padding-right: 14px; padding-left: 14px; font-size: 12px; }
+.month-picker input { height: 44px; font-size: 13px; }
+.panel-heading h3, .table-toolbar h3 { font-size: 16px; }
+.panel-heading p, .table-toolbar p, .intro-banner p, .inline-notice { font-size: 12px; }
+.metric-title { font-size: 12px; }
+.metric-card > strong { font-size: 21px; }
+.metric-card > small { font-size: 11px; }
+.field { font-size: 12px; }
+.field > span small { font-size: 10px; }
+.field input, .field select, .field textarea, .add-category-form input, .select-field select { min-height: 44px; padding-right: 12px; padding-left: 12px; font-size: 13px; }
+.field textarea { padding-top: 11px; padding-bottom: 11px; }
+.summary-strip { min-height: 52px; font-size: 12px; }
+.empty-state b { font-size: 14px; }
+.empty-state p { font-size: 12px; }
+.entity-card > b { font-size: 14px; }
+.entity-subtitle, .entity-foot { font-size: 11px; }
+.entity-balance { font-size: 22px; }
+.delete-link { font-size: 11px; }
+.card-limit { font-size: 11px; }
+.card-limit strong { font-size: 12px; }
+.goal-feature-stats span, .goal-progress, .goal-footer > span { font-size: 11px; }
+.goal-feature-stats strong { font-size: 17px; }
+.projection-row { font-size: 11px; }
+.projection-row > span b { font-size: 12px; }
+.scenario-card h3 { font-size: 14px; }
+.scenario-card p, .scenario-badge { font-size: 11px; }
+.couple-inputs, .couple-results { min-height: 0; }
+.pot-row { font-size: 12px; }
+.pot-row b { font-size: 13px; }
+.formula-note, .rule-list { font-size: 11px; }
+.profile-action { width: 100%; margin-top: 8px; padding: 10px 8px; border: 0; border-top: 1px solid #eff1f5; color: #536bd0; background: transparent; text-align: left; font-size: 12px; font-weight: 700; }
+.profile-action:hover { background: #f7f8ff; }
+.movement-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 16px; }
+.movement-column { min-width: 0; overflow: hidden; border: 1px solid #edf0f5; border-radius: 10px; background: #fff; }
+.movement-column > h4 { display: flex; align-items: center; justify-content: space-between; margin: 0; padding: 14px 16px; border-bottom: 1px solid #edf0f5; color: #3e4c64; font-size: 15px; }
+.income-column > h4 { background: #f1faf6; }
+.expense-column > h4 { background: #fff5f4; }
+.movement-column > h4 span { min-width: 27px; padding: 3px 8px; border-radius: 20px; color: #5e6d83; background: #fff; font-size: 11px; text-align: center; }
+.movement-list { padding: 0 15px; }
+.movement-row { padding: 15px 0; border-bottom: 1px solid #edf0f5; }
+.movement-row:last-child { border-bottom: 0; }
+.movement-row-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.movement-amount { font-size: 15px; }
+.movement-row-heading time { color: #768398; font-size: 12px; white-space: nowrap; }
+.movement-row-title { display: flex; align-items: center; gap: 9px; margin-top: 9px; color: #3f4d65; }
+.movement-row-title .entry-type { flex: 0 0 auto; }
+.movement-row-title b { overflow-wrap: anywhere; font-size: 13px; }
+.movement-row-details { display: flex; flex-wrap: wrap; gap: 5px 12px; margin: 7px 0 0 35px; color: #778398; font-size: 11px; }
+.movement-row-details span + span::before { content: "·"; margin-right: 12px; color: #b2bac7; }
+.movement-note { margin: 9px 0 0 35px; color: #66748a; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+.movement-note b { color: #4a5870; }
+.movement-row-footer { display: flex; align-items: center; gap: 7px; margin: 10px 0 0 35px; }
+.confidence-pill, .status-pill { padding: 6px 9px; font-size: 10px; }
+.movement-row-footer .row-actions { margin-left: auto; }
+.movement-row-footer .row-actions button { width: 32px; height: 32px; font-size: 17px; }
+.movement-tabs { display: flex; gap: 8px; padding: 14px 18px 0; border-bottom: 1px solid #edf0f5; }
+.movement-tab { position: relative; display: inline-flex; align-items: center; gap: 9px; min-height: 46px; padding: 0 15px; border: 0; border-bottom: 3px solid transparent; color: #78849a; background: transparent; font-size: 13px; font-weight: 700; }
+.movement-tab:hover { color: #4866d7; background: #f8f9fd; }
+.movement-tab.active { border-bottom-color: #5375e9; color: #4866d7; }
+.movement-tab-count { min-width: 24px; padding: 3px 7px; border-radius: 20px; color: #778398; background: #eef1f6; font-size: 11px; text-align: center; }
+.movement-tab.active .movement-tab-count { color: #4866d7; background: #eef1ff; }
+.table-toolbar .toolbar-actions { flex-wrap: wrap; }
+.table-toolbar .select-field { font-size: 11px; }
+.movement-row .entry-type { width: 28px; height: 28px; }
+.scenario-result { display: block; margin-top: 14px; font-size: 20px; }
+.card-usage { margin-top: 9px; }
+.card-usage .progress-track { height: 9px; margin-top: 0; }
+.card-usage small { display: block; margin-top: 5px; color: #8994a6; font-size: 10px; }
+.balance-unknown.balance-known > span { color: #33415a; font-size: 23px; }
+.balance-unknown small { max-width: 230px; line-height: 1.5; }
+.new-goal-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; margin: 8px 0 18px; padding: 16px; border: 1px solid #edf0f5; border-radius: 9px; background: #fbfcfe; }
+.new-goal-form > button { align-self: end; }
+.other-goal-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.other-goal-card { padding: 15px; border: 1px solid #edf0f5; border-radius: 9px; }
+.other-goal-card > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.other-goal-card b { color: #3e4c64; font-size: 14px; overflow-wrap: anywhere; }
+.other-goal-card p { margin: 10px 0 0; color: #65728a; font-size: 12px; }
+.other-goal-card small { display: block; margin-top: 7px; color: #8994a6; font-size: 11px; }
+
+@media (max-width: 900px) {
+  .topbar { height: 64px; }
+  .movement-columns { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  .page-content { padding-top: 25px; }
+  .button { min-height: 44px; font-size: 12px; }
+  .button-small { min-height: 38px; font-size: 11px; }
+  .table-toolbar .toolbar-actions { align-items: stretch; }
+  .table-toolbar .toolbar-actions > * { min-width: 0; }
+  .movement-columns { padding: 10px; }
+  .movement-tabs { gap: 0; padding: 10px 8px 0; }
+  .movement-tab { flex: 1; justify-content: center; gap: 6px; min-height: 44px; padding: 0 6px; font-size: 12px; }
+  .new-goal-form, .other-goal-list { grid-template-columns: 1fr; }
 }
