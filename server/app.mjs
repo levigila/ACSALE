@@ -60,6 +60,9 @@ function containsAssistantPhrase(text, phrase) {
 
 function identifiesAccount(account, accounts, text) {
   if (containsAssistantPhrase(text, account)) return true;
+  const accountDigits = account.match(/\d+/g) ?? [];
+  const mentionedDigits = text.match(/\d+/g) ?? [];
+  if (accountDigits.some((digits) => mentionedDigits.includes(digits))) return true;
   const tokens = normalizeAssistantText(account).split(" ").filter((token) => token.length > 2);
   const uniqueTokens = tokens.filter((token) => accounts.every((other) =>
     other === account || !normalizeAssistantText(other).split(" ").includes(token)
@@ -104,8 +107,75 @@ function consumesExplicitAmounts(proposals, sourceText) {
   return true;
 }
 
+function isAssistantClarification(message) {
+  return /[?¿]/.test(message) ||
+    /\b(preciso de|informe|confirme|diga se|qual|quais|em qual|para registrar|falta|acrescente|me diga|quer que eu)\b/i.test(message);
+}
+
+function assistantValidationSource(history, currentMessage) {
+  const recentUserMessages = [];
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const message = history[index];
+    if (message.role === "assistant") {
+      if (message.proposals?.length || !isAssistantClarification(message.content)) break;
+      continue;
+    }
+    recentUserMessages.unshift(message.content);
+  }
+  return [...recentUserMessages, currentMessage].join("\n");
+}
+
 function isSimulationRequest(text) {
   return /\b(vale a pena|compensa|simula(?:r|ção)?|quanto seria|qual cenário|melhor pagar|devo parcelar)\b/i.test(text);
+}
+
+function isMealBenefitAccount(account) {
+  return account?.isMealBenefit ?? account?.type === "Conta de benefício";
+}
+
+function isFoodCategory(category) {
+  return category.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLocaleLowerCase("pt-BR") === "alimentacao";
+}
+
+function findProposalAccount(data, name, scope) {
+  return data?.accounts?.find((account) => account.name === name && (!account.scope || account.scope === scope));
+}
+
+function validateMealBenefitChanges(previousData, nextData) {
+  if (!previousData) return null;
+  const changedItems = (previousItems = [], nextItems = []) => {
+    const previousById = new Map(previousItems.map((item) => [item.id, item]));
+    return nextItems.filter((item) => !isDeepStrictEqual(previousById.get(item.id), item));
+  };
+  const previousAccounts = previousData.accounts ?? [];
+  const changedAccounts = changedItems(previousAccounts, nextData.accounts);
+  const changedBills = changedItems(previousData.recurringBills, nextData.recurringBills);
+  const changedBillIds = new Set(changedBills.map((item) => item.id));
+  if (changedAccounts.some((account) => isMealBenefitAccount(account) && account.isEmergencyReserve)) {
+    return "Uma conta de benefício restrita não pode ser a reserva de emergência.";
+  }
+  const newlyRestrictedAccountIds = new Set(nextData.accounts.filter((account) => {
+    const previous = previousAccounts.find((item) => item.id === account.id);
+    return isMealBenefitAccount(account) && !isMealBenefitAccount(previous);
+  }).map((account) => account.id));
+  for (const bill of nextData.recurringBills ?? []) {
+    const account = findProposalAccount(nextData, bill.account, bill.scope);
+    if ((newlyRestrictedAccountIds.has(account?.id) || changedBillIds.has(bill.id)) &&
+        isMealBenefitAccount(account) && !isFoodCategory(bill.category)) {
+      return "Uma conta de benefício restrita só pode ser usada em despesas recorrentes da categoria Alimentação.";
+    }
+  }
+  for (const entry of changedItems(previousData.entries, nextData.entries)) {
+    const account = findProposalAccount(nextData, entry.account, entry.scope);
+    if (entry.kind === "expense" && isMealBenefitAccount(account) && !isFoodCategory(entry.category)) {
+      return "Uma conta de benefício restrita só pode ser usada em despesas da categoria Alimentação.";
+    }
+  }
+  for (const transfer of changedItems(previousData.transfers, nextData.transfers)) {
+    const account = findProposalAccount(nextData, transfer.fromAccount, transfer.scope);
+    if (isMealBenefitAccount(account)) return "Benefícios restritos a Alimentação não podem ser transferidos para outras contas.";
+  }
+  return null;
 }
 
 function validateAssistantProposal(proposal, sourceText, today, data, accounts, selectedScope) {
@@ -114,9 +184,11 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts, 
     const supportedIntent = /\b(receb[ií]|recebemos|paguei|pagamos|gastei|gastamos|comprei|compramos|vendi|vendemos|registre|registrar|anote|anotar|adiciona|adicionar|lance|lançar|caiu)\b/i.test(sourceText) ||
       sourceText.includes("[Conteúdo do anexo]") || imageAttached;
     if (!supportedIntent) return "Diga se deseja registrar esse lançamento.";
-    if (!explicitlyMentionsDate(sourceText, proposal.date, today) && !imageAttached) return "Informe ou confirme a data do lançamento.";
+    if (proposal.date && !explicitlyMentionsDate(sourceText, proposal.date, today) && !imageAttached) return "Informe ou confirme a data do lançamento.";
     if (!accounts.includes(proposal.account) || (!identifiesAccount(proposal.account, accounts, sourceText) && !imageAttached)) return "Informe qual conta ou cartão cadastrado deve ser usado.";
     if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, sourceText) && !imageAttached)) return "Confirme a categoria; não vou escolher uma sem informação.";
+    const account = findProposalAccount(data, proposal.account, proposal.scope);
+    if (proposal.kind === "expense" && isMealBenefitAccount(account) && !isFoodCategory(proposal.category)) return "O benefício está restrito a despesas da categoria Alimentação.";
     if (proposal.scope !== selectedScope) return "A proposta não corresponde à aba financeira selecionada.";
     if (/\bfatura\b|pagamento\s+(da|de)\s+(fatura|cart[aã]o)/i.test(sourceText) && proposal.kind === "expense") return "Pagamento de fatura não será uma nova despesa.";
   } else if (proposal.type === "transfer") {
@@ -125,6 +197,7 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts, 
         ((!identifiesAccount(proposal.fromAccount, accounts, sourceText) || !identifiesAccount(proposal.toAccount, accounts, sourceText)) && !imageAttached)) {
       return "Informe claramente as contas de origem e destino cadastradas.";
     }
+    if (isMealBenefitAccount(findProposalAccount(data, proposal.fromAccount, proposal.scope))) return "Benefícios restritos a Alimentação não podem ser transferidos para outras contas.";
     if (!explicitlyMentionsDate(sourceText, proposal.date, today) && !imageAttached) return "Informe ou confirme a data da transferência.";
     if (proposal.scope !== selectedScope) return "A proposta não corresponde à aba financeira selecionada.";
   } else if (proposal.type === "goal") {
@@ -139,6 +212,7 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts, 
     if (!/\b(parcel|vezes|entrada)\b/i.test(sourceText)) return "Confirme que deseja registrar um parcelamento.";
     if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, sourceText) && !imageAttached)) return "Confirme a categoria das parcelas.";
     if (!accounts.includes(proposal.account) || (!identifiesAccount(proposal.account, accounts, sourceText) && !imageAttached)) return "Informe qual conta ou cartão cadastrado deve ser usado nas parcelas.";
+    if (isMealBenefitAccount(findProposalAccount(data, proposal.account, proposal.scope)) && !isFoodCategory(proposal.category)) return "O benefício está restrito a parcelas da categoria Alimentação.";
     if (proposal.scope !== selectedScope) return "A proposta não corresponde à aba financeira selecionada.";
     if (!explicitlyMentionsDate(sourceText, proposal.installments[0].date, today) && !imageAttached) return "Informe a data da primeira parcela.";
     for (let index = 1; index < proposal.installments.length; index += 1) {
@@ -164,11 +238,15 @@ function validateStoredProposal(proposal, data) {
   const accountNames = new Set((data?.accounts ?? []).map((account) => account.name));
   const accountOrCardNames = new Set([...accountNames, ...(data?.cards ?? []).map((card) => card.name)]);
   if (proposal.type === "entry") {
-    return data?.categories.includes(proposal.category) && accountOrCardNames.has(proposal.account) && isValidISODate(proposal.date);
+    const account = findProposalAccount(data, proposal.account, proposal.scope);
+    return data?.categories.includes(proposal.category) && accountOrCardNames.has(proposal.account) &&
+      (proposal.date === "" || isValidISODate(proposal.date)) &&
+      !(proposal.kind === "expense" && isMealBenefitAccount(account) && !isFoodCategory(proposal.category));
   }
   if (proposal.type === "transfer") {
+    const sourceAccount = findProposalAccount(data, proposal.fromAccount, proposal.scope);
     return accountNames.has(proposal.fromAccount) && accountNames.has(proposal.toAccount) &&
-      proposal.fromAccount !== proposal.toAccount && isValidISODate(proposal.date);
+      proposal.fromAccount !== proposal.toAccount && isValidISODate(proposal.date) && !isMealBenefitAccount(sourceAccount);
   }
   if (proposal.type === "goal") {
     return data?.goals.some((goal) => goal.id === proposal.goalId) &&
@@ -176,7 +254,8 @@ function validateStoredProposal(proposal, data) {
   }
   if (proposal.type === "card") return data?.cards.some((card) => card.id === proposal.cardId);
   if (proposal.type === "installment") {
-    if (!data?.categories.includes(proposal.category) || !accountOrCardNames.has(proposal.account)) return false;
+    if (!data?.categories.includes(proposal.category) || !accountOrCardNames.has(proposal.account) ||
+        (isMealBenefitAccount(findProposalAccount(data, proposal.account, proposal.scope)) && !isFoodCategory(proposal.category))) return false;
     return proposal.installments.every((item) => isValidISODate(item.date));
   }
   return false;
@@ -485,6 +564,7 @@ export function createApp({
       const scopedData = filterFinancialDataByScope(document.data, parsed.data.scope);
       const context = buildAssistantContext(scopedData, userContent, parsed.data.localDate, parsed.data.scope);
       const history = await repository.listAssistantMessages(12);
+      const validationSource = assistantValidationSource(history, userContent);
       let response;
       try {
         response = await fetch("https://api.morphllm.com/v1/chat/completions", {
@@ -500,6 +580,7 @@ export function createApp({
             reasoning_effort: "none",
             messages: [
               { role: "system", content: `A aba financeira selecionada é "${parsed.data.scope}". Use exatamente esse scope em toda proposta de entrada, saída, transferência ou parcela; a seleção da aba já confirma o responsável.` },
+              { role: "system", content: "Mantenha o contexto de pedidos em andamento entre as mensagens. Quando a pessoa responder a uma pergunta de esclarecimento com conta, categoria, data ou confirmação, combine essa resposta com os detalhes do pedido original e prepare a proposta estruturada se os dados necessários já estiverem completos. Não pergunte novamente se deseja registrar quando a pessoa já pediu explicitamente o registro; a gravação final continua dependendo do botão Confirmar da proposta." },
               { role: "system", content: assistantSystemPrompt },
               ...history.map(({ role, content }) => ({ role, content })),
               {
@@ -551,7 +632,7 @@ export function createApp({
               clarification ||= "A proposta não corresponde à aba financeira selecionada. Confira o responsável e tente novamente.";
               continue;
             }
-            const reason = validateAssistantProposal(proposal, userContent, parsed.data.localDate, data, existingAccounts, parsed.data.scope);
+            const reason = validateAssistantProposal(proposal, validationSource, parsed.data.localDate, data, existingAccounts, parsed.data.scope);
             if (reason) {
               clarification ||= reason;
               continue;
@@ -566,7 +647,7 @@ export function createApp({
             if (proposal.type === "goal" && proposal.targetDate && !isValidISODate(proposal.targetDate)) continue;
             supportedProposals.push(proposal);
           }
-          if (supportedProposals.length && consumesExplicitAmounts(supportedProposals, userContent)) {
+          if (supportedProposals.length && consumesExplicitAmounts(supportedProposals, validationSource)) {
             proposals = supportedProposals;
           } else if (supportedProposals.length) {
             clarification = "Os valores propostos não correspondem exatamente ao que foi informado. Revise os valores antes de pedir o registro.";
@@ -708,6 +789,8 @@ export function createApp({
     if (!parsed.success) return res.status(400).json({ error: "Dados inválidos. Revise o arquivo ou os valores informados." });
     try {
       const previous = await repository.read();
+      const restrictionError = validateMealBenefitChanges(previous.data, parsed.data.data);
+      if (restrictionError) return res.status(400).json({ error: restrictionError });
       const today = currentFinancialDate();
       const alerts = createDailyAlerts(parsed.data.data, today);
       const version = await repository.writeAndRefreshEntryAlerts(

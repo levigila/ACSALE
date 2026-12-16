@@ -18,7 +18,8 @@ describe("daily financial alerts", () => {
         { id: "due-1", kind: "expense", status: "planned", date: "2026-12-16", amountCents: 20000, description: "Um dia", account: "Conta" },
         { id: "due-0", kind: "expense", status: "planned", date: "2026-12-15", amountCents: 30000, description: "Hoje", account: "Conta" },
         { id: "overdue", kind: "expense", status: "planned", date: "2026-12-14", amountCents: 40000, description: "Vencida", account: "Conta" },
-        { id: "due-7", kind: "expense", status: "planned", date: "2026-12-22", amountCents: 50000, description: "Próxima semana", account: "Conta" }
+        { id: "due-7", kind: "expense", status: "planned", date: "2026-12-22", amountCents: 50000, description: "Próxima semana", account: "Conta" },
+        { id: "no-due-date", kind: "expense", status: "planned", date: "", paymentDate: "2026-12-15", amountCents: 90000, description: "Sem vencimento", account: "Conta" }
       ]
     };
 
@@ -31,6 +32,7 @@ describe("daily financial alerts", () => {
       "overdue:overdue:2026-12-15",
       "weekly:unknown:2026-12-14"
     ]));
+    expect(keys.some((key) => key.includes("no-due-date"))).toBe(false);
     expect(alerts.find((alert) => alert.type === "weekly").body).toContain("R$ 1.100,00");
     expect(createDailyAlerts(data, "2026-12-16").map((alert) => alert.alertKey))
       .toContain("overdue:overdue:2026-12-16");

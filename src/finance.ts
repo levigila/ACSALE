@@ -100,6 +100,7 @@ export interface Account {
   openingBalanceCents: number | null;
   balanceDate: string;
   owner: string;
+  isMealBenefit?: boolean;
   isEmergencyReserve?: boolean;
   notificationsEnabled?: boolean;
   reminderDays?: number[];
@@ -241,6 +242,14 @@ export function calculateAccountBalance(account: Account, entries: Entry[], tran
     .reduce((sum, transfer) => sum + (transfer.toAccount === account.name ? transfer.amountCents : 0) -
       (transfer.fromAccount === account.name ? transfer.amountCents : 0), 0);
   return account.openingBalanceCents + entryMovementCents + transferMovementCents;
+}
+
+export function isMealBenefitAccount(account: Account | undefined): boolean {
+  return account?.isMealBenefit ?? account?.type === "Conta de benefício";
+}
+
+export function isFoodCategory(category: string): boolean {
+  return category.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLocaleLowerCase("pt-BR") === "alimentacao";
 }
 
 export function calculateThreeMonthReserveTarget(bills: RecurringBill[], asOf = new Date()): number | null {
@@ -399,7 +408,7 @@ function isCents(value: unknown): value is number {
 
 function isEntry(value: unknown): value is Entry {
   if (!isRecord(value)) return false;
-  return isText(value.id) && /^\d{4}-\d{2}-\d{2}$/.test(String(value.date)) &&
+  return isText(value.id) && (value.date === "" || /^\d{4}-\d{2}-\d{2}$/.test(String(value.date))) &&
     (value.paymentDate === undefined || value.paymentDate === "" || /^\d{4}-\d{2}-\d{2}$/.test(String(value.paymentDate))) &&
     (value.kind === "income" || value.kind === "expense") && isCents(value.amountCents) && value.amountCents > 0 &&
     isText(value.category) && isText(value.description) && isText(value.account) &&
@@ -459,6 +468,7 @@ function isAccount(value: unknown): value is Account {
     isText(value.name) && isText(value.institution) && isText(value.type) &&
     (value.openingBalanceCents === null || isCents(value.openingBalanceCents)) &&
     isText(value.balanceDate) && isText(value.owner) &&
+    (value.isMealBenefit === undefined || typeof value.isMealBenefit === "boolean") &&
     (value.isEmergencyReserve === undefined || typeof value.isEmergencyReserve === "boolean") &&
     (value.notificationsEnabled === undefined || typeof value.notificationsEnabled === "boolean") &&
     (value.reminderDays === undefined || (Array.isArray(value.reminderDays) && value.reminderDays.every((day) => [0, 1, 3, 7].includes(Number(day)))));

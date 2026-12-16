@@ -74,7 +74,7 @@ function collectDueItems(data, today) {
   const entries = Array.isArray(data.entries) ? data.entries : [];
 
   for (const entry of entries) {
-    if (entry.kind !== "expense" || entry.status !== "planned") continue;
+    if (entry.kind !== "expense" || entry.status !== "planned" || !entry.date) continue;
     const bill = entry.recurringBillId ? billById.get(entry.recurringBillId) : undefined;
     const account = data.accounts?.find((candidate) => candidate.name === entry.account &&
       financialScope(candidate) === financialScope(entry));

@@ -157,6 +157,65 @@ describe("authenticated financial storage", () => {
     expect(notifications.find((item) => item.alertKey === "due:edited-due:1").body).toContain(data.entries[0].date);
   });
 
+  it("restricts changed benefit-account activity without invalidating historical entries", async () => {
+    const agent = request.agent(app);
+    await login(agent);
+    const data = structuredClone(initialData);
+    data.categories = [...new Set([...data.categories, "Alimentação", "Outros"])];
+    data.accounts = [
+      {
+        id: "alelo", scope: "personal", name: "Alelo", institution: "Alelo",
+        type: "Conta de benefício", openingBalanceCents: 50000, balanceDate: "2026-12-10",
+        owner: "Pessoal", isMealBenefit: true, isEmergencyReserve: false,
+        notificationsEnabled: true, reminderDays: [7, 3, 1, 0]
+      },
+      {
+        id: "checking", scope: "personal", name: "Conta", institution: "Banco",
+        type: "Conta corrente", openingBalanceCents: 50000, balanceDate: "2026-12-10",
+        owner: "Pessoal", isEmergencyReserve: false, notificationsEnabled: true,
+        reminderDays: [7, 3, 1, 0]
+      }
+    ];
+    data.entries = [{
+      id: "historic-alelo",
+      date: "2026-12-10",
+      kind: "expense",
+      amountCents: 1000,
+      category: "Outros",
+      description: "Compra antiga",
+      account: "Alelo",
+      status: "settled",
+      confidence: "confirmed",
+      scope: "personal",
+      note: ""
+    }];
+    data.transfers = [];
+
+    const firstSave = await agent.put("/api/data").set("Origin", origin).send({ version: 0, data });
+    expect(firstSave.status).toBe(200);
+
+    data.entries[0].description = "Edição de compra antiga";
+    const invalidEntry = await agent.put("/api/data").set("Origin", origin).send({ version: 1, data });
+    expect(invalidEntry.status).toBe(400);
+
+    data.entries[0].category = "Alimentação";
+    const validEntry = await agent.put("/api/data").set("Origin", origin).send({ version: 1, data });
+    expect(validEntry.status).toBe(200);
+
+    data.transfers = [{
+      id: "alelo-transfer",
+      date: "2026-12-15",
+      amountCents: 1000,
+      fromAccount: "Alelo",
+      toAccount: "Conta",
+      status: "settled",
+      scope: "personal",
+      description: "Transferência indevida"
+    }];
+    const invalidTransfer = await agent.put("/api/data").set("Origin", origin).send({ version: 2, data });
+    expect(invalidTransfer.status).toBe(400);
+  });
+
   it("clears chat history and pending proposals without changing financial data", async () => {
     const data = structuredClone(initialData);
     data.entries.push({
@@ -311,6 +370,67 @@ describe("authenticated financial storage", () => {
     expect(updatedHistory[1].proposals[0].auditActor).toBe("test-user");
     expect(updatedHistory[1].proposals[0].auditAfter.amountCents).toBe(55968);
     expect(updatedHistory[1].proposals[0].undoneAt).toBeTruthy();
+  });
+
+  it("uses details from the active clarification exchange to prepare a transaction proposal", async () => {
+    const data = structuredClone(initialData);
+    data.accounts.push({
+      id: "card-99",
+      name: "99Pay",
+      institution: "99",
+      type: "Conta digital",
+      openingBalanceCents: null,
+      balanceDate: "",
+      owner: "Pessoal"
+    });
+    await repository.write(0, data);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Para registrar, qual conta você usou e qual categoria devo selecionar?"
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Preparei a despesa para sua confirmação.",
+          proposal: {
+            kind: "expense",
+            amountCents: 2000,
+            category: "Alimentação",
+            description: "Açaí",
+            account: "99Pay",
+            date: "2026-12-16",
+            status: "settled",
+            scope: "personal"
+          }
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const agent = request.agent(app);
+    await login(agent);
+
+    const initialRequest = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Registrar uma saída: comprei açaí por R$ 20,00 hoje",
+      localDate: "2026-12-16",
+      scope: "personal"
+    });
+    expect(initialRequest.status).toBe(200);
+    expect(initialRequest.body.proposalIds).toEqual([]);
+
+    const clarification = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "99 alimentação",
+      localDate: "2026-12-16",
+      scope: "personal"
+    });
+    expect(clarification.status).toBe(200);
+    expect(clarification.body.proposalIds).toHaveLength(1);
+    expect((await repository.read()).data.entries).toHaveLength(0);
+    const history = (await agent.get("/api/assistant/messages")).body.messages;
+    expect(history[3].proposals[0].proposal).toMatchObject({
+      amountCents: 2000,
+      category: "Alimentação",
+      account: "99Pay"
+    });
   });
 
   it("does not create proposals when the model changes the user's amount", async () => {

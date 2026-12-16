@@ -8,7 +8,9 @@ import {
   detectReconciliationIssues,
   getCategoryStyle,
   initialData,
+  isFoodCategory,
   isAppData,
+  isMealBenefitAccount,
   loadAppData,
   parseMoneyToCents,
   saveAppData
@@ -148,6 +150,29 @@ describe("account balance", () => {
     expect(calculateAccountBalance(source, [], transfers)).toBe(40000);
     expect(calculateAccountBalance(destination, [], transfers)).toBe(10000);
     expect(calculateMonth([], "2026-12").actualNet).toBe(0);
+  });
+
+  it("recognizes restricted meal-benefit accounts, including legacy benefit accounts", () => {
+    expect(isMealBenefitAccount({ id: "alelo", name: "Alelo", institution: "", type: "Conta de benefício", openingBalanceCents: 50000, balanceDate: "2026-12-10", owner: "Pessoal" })).toBe(true);
+    expect(isMealBenefitAccount({ id: "wallet", name: "Carteira", institution: "", type: "Conta de benefício", isMealBenefit: false, openingBalanceCents: 50000, balanceDate: "2026-12-10", owner: "Pessoal" })).toBe(false);
+    expect(isFoodCategory("Alimentação")).toBe(true);
+    expect(isFoodCategory("alimentacao")).toBe(true);
+    expect(isFoodCategory("Outros")).toBe(false);
+  });
+
+  it("includes no-due-date movements by payment date and accepts them in local data", () => {
+    const entry: Entry = { ...exampleEntries[1], date: "", paymentDate: "2026-12-15", status: "settled" };
+    expect(calculateMonth([entry], "2026-12").settledExpense).toBe(entry.amountCents);
+    expect(isAppData({ ...initialData, entries: [entry] })).toBe(true);
+  });
+
+  it("keeps historical benefit-account entries loadable", () => {
+    const account = {
+      id: "alelo", name: "Alelo", institution: "Alelo", type: "Conta de benefício",
+      openingBalanceCents: 50000, balanceDate: "2026-12-10", owner: "Pessoal"
+    };
+    const historicEntry = { ...exampleEntries[1], account: account.name };
+    expect(isAppData({ ...initialData, accounts: [account], entries: [historicEntry] })).toBe(true);
   });
 });
 

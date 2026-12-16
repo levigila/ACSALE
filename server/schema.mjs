@@ -15,7 +15,7 @@ const goalAllocation = z.object({
 
 const entry = z.object({
   id,
-  date,
+  date: optionalDate,
   paymentDate: optionalDate.optional(),
   kind: z.enum(["income", "expense"]),
   amountCents: cents.positive(),
@@ -64,6 +64,7 @@ const account = z.object({
   openingBalanceCents: cents.nullable(),
   balanceDate: optionalDate,
   owner: text,
+  isMealBenefit: z.boolean().optional(),
   isEmergencyReserve: z.boolean().optional(),
   notificationsEnabled: z.boolean().optional(),
   reminderDays: z.array(z.number().int().refine((value) => [0, 1, 3, 7].includes(value))).max(4).optional()
@@ -239,7 +240,7 @@ export const assistantEntryProposalSchema = z.object({
   category: text.min(1),
   description: text.min(1),
   account: text.min(1),
-  date,
+  date: optionalDate,
   status: z.enum(["planned", "settled"]),
   scope: z.enum(["personal", "shared", "partner"])
 }).strict();
