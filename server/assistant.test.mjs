@@ -148,9 +148,24 @@ describe("financial assistant context and validation helpers", () => {
     expect(context.recentEntries).toEqual([]);
   });
 
-  it("rejects malformed model output instead of treating it as a valid answer", () => {
-    expect(extractAssistantResponse("Não é JSON")).toBeNull();
+  it("accepts plain-text or aliased assistant replies without inventing write proposals", () => {
+    expect(extractAssistantResponse("Para registrar, preciso confirmar os valores.")).toEqual({
+      reply: "Para registrar, preciso confirmar os valores.",
+      proposals: []
+    });
+    expect(extractAssistantResponse('```json\n{"answer":"Quais são os valores?","proposals":[]}\n```')).toEqual({
+      reply: "Quais são os valores?",
+      proposals: []
+    });
+    expect(extractAssistantResponse('{"reply":"Tudo certo","proposal":null}')).toEqual({
+      reply: "Tudo certo",
+      proposals: [],
+      proposal: null
+    });
+  });
+
+  it("rejects malformed structured output instead of treating it as a valid answer", () => {
     expect(extractAssistantResponse('{"reply":42,"proposal":null}')).toBeNull();
-    expect(extractAssistantResponse('{"reply":"Tudo certo","proposal":null}')).toEqual({ reply: "Tudo certo", proposal: null });
+    expect(extractAssistantResponse('{"proposals":[{}]}')).toBeNull();
   });
 });

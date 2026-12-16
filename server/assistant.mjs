@@ -293,16 +293,32 @@ export function extractAssistantResponse(content) {
     : Array.isArray(content)
       ? content.flatMap((part) => part && typeof part === "object" && "text" in part && typeof part.text === "string" ? [part.text] : []).join("\n")
       : "";
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const value = JSON.parse(text.slice(start, end + 1));
-    if (!value || typeof value !== "object" || typeof value.reply !== "string" ||
-        !(value.proposals === undefined || Array.isArray(value.proposals)) ||
-        !(value.proposal === undefined || value.proposal === null || typeof value.proposal === "object")) return null;
-    return value;
-  } catch {
-    return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  const candidates = [
+    ...[...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((match) => match[1].trim()),
+    trimmed.slice(trimmed.indexOf("{"), trimmed.lastIndexOf("}") + 1)
+  ].filter((candidate, index, list) => candidate && list.indexOf(candidate) === index);
+  for (const candidate of candidates) {
+    try {
+      const value = JSON.parse(candidate);
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const reply = [value.reply, value.answer, value.response, value.content, value.message]
+        .find((item) => typeof item === "string" && item.trim());
+      if (!reply) continue;
+      const proposals = value.proposals ?? (value.proposal === undefined ? undefined : value.proposal === null ? [] : [value.proposal]);
+      if (proposals !== undefined && !Array.isArray(proposals)) return { reply: reply.trim(), proposals: [] };
+      return {
+        reply: reply.trim(),
+        proposals: proposals ?? [],
+        ...(value.proposal === undefined ? {} : { proposal: value.proposal })
+      };
+    } catch {
+      continue;
+    }
   }
+
+  if (trimmed.includes("{") || trimmed.includes("}")) return null;
+  return { reply: trimmed, proposals: [] };
 }

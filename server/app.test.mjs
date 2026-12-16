@@ -309,6 +309,25 @@ describe("authenticated financial storage", () => {
     expect((await repository.read()).data.entries).toHaveLength(0);
   });
 
+  it("returns plain-text clarification from the model without failing or creating proposals", async () => {
+    await repository.write(0, structuredClone(initialData));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: "Para registrar a compra e os pagamentos, preciso confirmar a conta usada e os valores da pós e do seguro." } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const response = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Eu usei 2500 reais para comprar um xbox series s, 1500 do casamento e 1000 da reserva financeira. Vou vender por 2800 e ter 300 de lucro. Está anunciado na OLX. Até lá usei parte do dinheiro da reserva restante e do casamento para pagar a pós e o seguro hoje. Não vou pagar Acsa esse mês.",
+      localDate: "2026-12-16"
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.proposalIds).toEqual([]);
+    const history = (await agent.get("/api/assistant/messages")).body.messages;
+    expect(history[1].content).toContain("preciso confirmar");
+    expect(history[1].proposals).toEqual([]);
+    expect((await repository.read()).data.entries).toHaveLength(0);
+  });
+
   it("cancels a pending proposal without writing an entry", async () => {
     const data = structuredClone(initialData);
     const proposalIds = await repository.appendAssistantTurn(
