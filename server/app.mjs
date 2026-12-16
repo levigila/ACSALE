@@ -216,7 +216,10 @@ export function createApp({
     res.set("Cache-Control", "no-store");
     next();
   });
-  app.use(express.json({ limit: "5mb", strict: true }));
+  app.use((req, res, next) => {
+    if (req.method === "POST" && req.path === "/api/assistant/messages") return next();
+    return express.json({ limit: "5mb", strict: true })(req, res, next);
+  });
   app.use(session({
     name: production ? "__Host-acsale.sid" : "acsale.sid",
     secret: sessionSecret,
@@ -460,7 +463,7 @@ export function createApp({
       next(error);
     }
   });
-  app.post("/api/assistant/messages", assistantLimiter, async (req, res, next) => {
+  app.post("/api/assistant/messages", express.json({ limit: "50mb", strict: true }), assistantLimiter, async (req, res, next) => {
     if (!morphApiKey) return res.status(503).json({ error: "Assistente indisponível. Configure MORPH_API_KEY nos segredos do servidor." });
     const parsed = assistantMessageSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Mensagem inválida ou longa demais." });

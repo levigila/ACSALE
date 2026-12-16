@@ -389,6 +389,25 @@ describe("authenticated financial storage", () => {
     expect((await repository.read()).data.entries).toHaveLength(0);
   });
 
+  it("accepts assistant images larger than the previous request limit", async () => {
+    await repository.write(0, structuredClone(initialData));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: "Imagem recebida. Confirme os dados antes de registrar." } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+
+    const response = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Leia este cupom.",
+      localDate: "2026-12-15",
+      attachmentImages: [{ mimeType: "image/jpeg", data: "A".repeat(4_400_000) }]
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.proposalIds).toEqual([]);
+    expect((await agent.get("/api/assistant/messages")).body.messages[0].content).toContain("Imagem anexada");
+  });
+
   it("returns plain-text clarification from the model without failing or creating proposals", async () => {
     await repository.write(0, structuredClone(initialData));
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({

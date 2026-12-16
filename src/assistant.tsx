@@ -14,17 +14,20 @@ import {
 import type { AssistantActionProposal, AssistantMessage } from "./serverStorage";
 
 interface SpeechRecognitionEventLike extends Event {
-  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+  resultIndex: number;
+  results: ArrayLike<ArrayLike<{ transcript: string; isFinal: boolean }>>;
 }
 
 interface SpeechRecognitionLike {
   lang: string;
+  continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
   start(): void;
+  stop(): void;
 }
 
 interface SpeechWindow extends Window {
@@ -67,6 +70,11 @@ export function AssistantPage({
   const [listening, setListening] = useState(false);
   const [error, setError] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const shouldListenRef = useRef(false);
+  const transcriptBaseRef = useRef("");
+  const finalTranscriptRef = useRef("");
+  const interimTranscriptRef = useRef("");
 
   const refresh = useCallback(async () => {
     setMessages(await fetchAssistantMessages());
@@ -105,10 +113,12 @@ export function AssistantPage({
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (listening) stopVoiceInput();
     void send(draft);
   };
 
   const startVoiceInput = () => {
+    if (listening) return;
     const speechWindow = window as SpeechWindow;
     const Constructor = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
     if (!Constructor) {
@@ -116,32 +126,83 @@ export function AssistantPage({
       return;
     }
     const recognition = new Constructor();
+    recognitionRef.current = recognition;
+    transcriptBaseRef.current = draft.trim();
+    finalTranscriptRef.current = "";
+    interimTranscriptRef.current = "";
     recognition.lang = "pt-BR";
-    recognition.interimResults = false;
+    recognition.continuous = true;
+    recognition.interimResults = true;
     recognition.maxAlternatives = 1;
     recognition.onresult = (event) => {
-      const transcript = event.results[0]?.[0]?.transcript?.trim();
-      if (transcript) setDraft((current) => current ? `${current} ${transcript}` : transcript);
-      setListening(false);
+      interimTranscriptRef.current = "";
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index]?.[0];
+        const transcript = result?.transcript?.trim();
+        if (!transcript) continue;
+        if (result.isFinal) finalTranscriptRef.current = `${finalTranscriptRef.current} ${transcript}`.trim();
+      }
+      interimTranscriptRef.current = Array.from(event.results)
+        .map((result) => result[0])
+        .filter((result) => result && !result.isFinal)
+        .map((result) => result.transcript.trim())
+        .filter(Boolean)
+        .join(" ");
+      const spokenText = `${finalTranscriptRef.current} ${interimTranscriptRef.current}`.trim();
+      setDraft([transcriptBaseRef.current, spokenText].filter(Boolean).join(" "));
     };
     recognition.onerror = (event) => {
-      setError(`Não foi possível transcrever o áudio (${event.error}).`);
+      if (event.error === "no-speech" || event.error === "aborted") return;
+      shouldListenRef.current = false;
+      setError(`Não foi possível continuar a transcrição (${event.error}). Você pode revisar o texto já capturado e tentar novamente.`);
       setListening(false);
     };
-    recognition.onend = () => setListening(false);
+    recognition.onend = () => {
+      if (!shouldListenRef.current || recognitionRef.current !== recognition) return;
+      window.setTimeout(() => {
+        if (!shouldListenRef.current || recognitionRef.current !== recognition) return;
+        try {
+          recognition.start();
+        } catch (restartError) {
+          shouldListenRef.current = false;
+          setListening(false);
+          setError(restartError instanceof Error
+            ? `A captura de voz foi interrompida: ${restartError.message}`
+            : "A captura de voz foi interrompida. Toque em Falar para continuar.");
+        }
+      }, 250);
+    };
     try {
+      shouldListenRef.current = true;
       recognition.start();
       setListening(true);
       setError("");
     } catch (startError) {
+      shouldListenRef.current = false;
+      recognitionRef.current = null;
       setError(startError instanceof Error ? startError.message : "Não foi possível iniciar o microfone.");
     }
   };
 
+  const stopVoiceInput = () => {
+    shouldListenRef.current = false;
+    const spokenText = `${finalTranscriptRef.current} ${interimTranscriptRef.current}`.trim();
+    setDraft([transcriptBaseRef.current, spokenText].filter(Boolean).join(" "));
+    setListening(false);
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
+  };
+
+  useEffect(() => () => {
+    shouldListenRef.current = false;
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
+  }, []);
+
   const loadAttachment = async (file: File) => {
     setError("");
-    if (file.size > 3 * 1024 * 1024) {
-      setError("O anexo excede o limite de 3 MB.");
+    if (file.size > 35 * 1024 * 1024) {
+      setError("O anexo excede o limite de 35 MB.");
       return;
     }
     try {
@@ -194,22 +255,39 @@ export function AssistantPage({
           const separator = dataUrl.indexOf(",");
           if (separator < 0) throw new Error("Formato da página do PDF inválido.");
           images.push({ mimeType: "image/jpeg", data: dataUrl.slice(separator + 1) });
-          if (images.reduce((sum, image) => sum + image.data.length, 0) > 4_000_000) {
-            throw new Error("As páginas digitalizadas do PDF excedem o limite de envio de imagens.");
+          if (images.reduce((sum, image) => sum + image.data.length, 0) > 49_000_000) {
+            throw new Error("As páginas digitalizadas excedem o limite de envio. Reduza o número de páginas do PDF.");
           }
         }
         setAttachmentText(extractedText);
         setAttachmentImages(images);
       } else if (["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+        const bitmap = await createImageBitmap(file);
+        const scale = Math.min(1, 2400 / bitmap.width, 2400 / bitmap.height);
+        const canvas = window.document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        const context = canvas.getContext("2d");
+        if (!context) {
+          bitmap.close();
+          throw new Error("Não foi possível preparar a imagem selecionada.");
+        }
+        context.fillStyle = "#fff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close();
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((result) => result ? resolve(result) : reject(new Error("Não foi possível reduzir a imagem selecionada.")), "image/jpeg", 0.82);
+        });
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onerror = () => reject(new Error("Não foi possível ler a imagem selecionada."));
           reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Formato da imagem inválido."));
-          reader.readAsDataURL(file);
+          reader.readAsDataURL(blob);
         });
         const separator = dataUrl.indexOf(",");
         if (separator < 0) throw new Error("Formato da imagem inválido.");
-        setAttachmentImages([{ mimeType: file.type, data: dataUrl.slice(separator + 1) }]);
+        setAttachmentImages([{ mimeType: "image/jpeg", data: dataUrl.slice(separator + 1) }]);
         setAttachmentText("");
       } else if (/\.(txt|csv|json)$/i.test(file.name)) {
         const text = await file.text();
@@ -276,10 +354,10 @@ export function AssistantPage({
       <p>O contexto financeiro respeita a aba selecionada ({scope === "personal" ? "Minhas" : scope === "partner" ? "Acsa" : "Juntos"}). O histórico do chat e as imagens enviadas são compartilhados com a Morph e entre quem usa este login; as abas organizam os dados, mas não são uma barreira de privacidade. PDFs e arquivos de texto são extraídos localmente. Respostas podem conter erros. O assistente não acessa bancos nem executa pagamentos. Um anexo só é enviado quando você enviar a mensagem.</p>
     </div>
     <div className="assistant-quick-actions" aria-label="Perguntas rápidas">
-      <button type="button" disabled={busy} onClick={() => setDraft("Registrar uma entrada: ")}>＋ Registrar entrada</button>
-      <button type="button" disabled={busy} onClick={() => setDraft("Registrar uma saída: ")}>− Registrar saída</button>
-      <button type="button" disabled={busy} onClick={() => void send("Quais contas vencem nos próximos sete dias?")}>Contas da semana</button>
-      <button type="button" disabled={busy} onClick={() => void send("Como está o progresso das minhas metas?")}>Como está a meta?</button>
+      <button type="button" disabled={busy || listening} onClick={() => setDraft("Registrar uma entrada: ")}>＋ Registrar entrada</button>
+      <button type="button" disabled={busy || listening} onClick={() => setDraft("Registrar uma saída: ")}>− Registrar saída</button>
+      <button type="button" disabled={busy || listening} onClick={() => void send("Quais contas vencem nos próximos sete dias?")}>Contas da semana</button>
+      <button type="button" disabled={busy || listening} onClick={() => void send("Como está o progresso das minhas metas?")}>Como está a meta?</button>
       <button type="button" className="assistant-clear-history" disabled={busy || messages.length === 0} onClick={() => void clearHistory()}>Limpar histórico</button>
     </div>
     <div className="assistant-messages" aria-live="polite">
@@ -313,14 +391,16 @@ export function AssistantPage({
     {error && <p className="assistant-error" role="alert">{error}</p>}
     {attachmentName && <div className="assistant-attachment"><span>📎 {attachmentName} — {attachmentImages.length ? `${attachmentImages.length} imagem(ns) pronta(s) para análise pela Morph` : "conteúdo extraído localmente"}; aguardando envio.</span><button type="button" onClick={() => { setAttachmentName(""); setAttachmentText(""); setAttachmentImages([]); }}>Remover</button></div>}
     <form className="assistant-composer" onSubmit={handleSubmit}>
-      <textarea value={draft} maxLength={4000} onChange={(event) => setDraft(event.target.value)} placeholder="Escreva sua pergunta ou o que deseja registrar..." aria-label="Mensagem para o assistente" disabled={busy} />
+      <textarea value={draft} maxLength={4000} onChange={(event) => setDraft(event.target.value)} placeholder={listening ? "Transcrição em andamento... fale ou toque em Parar quando terminar." : "Escreva sua pergunta ou o que deseja registrar..."} aria-label="Mensagem para o assistente" disabled={busy} readOnly={listening} />
       <div className="assistant-composer-actions">
         <label className="assistant-tool-button">＋ Anexar arquivo<input type="file" accept=".txt,.csv,.json,.pdf,image/jpeg,image/png,image/webp,application/pdf,text/plain,text/csv,application/json" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void loadAttachment(file); }} /></label>
-        <button type="button" className="assistant-tool-button" disabled={busy || listening} onClick={startVoiceInput}>{listening ? "Ouvindo..." : "🎙 Falar"}</button>
+        {listening
+          ? <button type="button" className="assistant-tool-button assistant-stop-listening" disabled={busy} onClick={stopVoiceInput}>■ Parar de ouvir</button>
+          : <button type="button" className="assistant-tool-button" disabled={busy} onClick={startVoiceInput}>🎙 Falar</button>}
         <span className="assistant-composer-spacer" />
         <button type="submit" className="button button-primary" disabled={busy || (!draft.trim() && !attachmentName)}>{busy ? "Aguarde..." : "Enviar"}</button>
       </div>
-      <small>O áudio transcrito aparece no campo para revisão. Não enviamos até você pressionar Enviar.</small>
+      <small>{listening ? "Transcrição contínua ativa; o texto aparece enquanto você fala. Toque em Parar de ouvir e depois em Enviar quando terminar." : "A transcrição é contínua até você parar. Revise o texto; só será enviado quando você pressionar Enviar."}</small>
     </form>
   </section>;
 }

@@ -691,6 +691,8 @@ h1 { font-size: 32px; }
 .assistant-quick-actions button, .assistant-tool-button { min-height: 38px; padding: 0 12px; border: 1px solid #e4e9f2; border-radius: 8px; color: #576781; background: #fff; font-size: 12px; font-weight: 600; }
 .assistant-quick-actions button:hover, .assistant-tool-button:hover { border-color: #cbd5f7; color: #4a66d3; background: #f8f9ff; }
 .assistant-quick-actions button:disabled, .assistant-tool-button:disabled { cursor: not-allowed; opacity: .6; }
+.assistant-tool-button.assistant-stop-listening { border-color: #efcaca; color: #a64b4b; background: #fff8f8; }
+.assistant-tool-button.assistant-stop-listening:hover:not(:disabled) { border-color: #e4adad; color: #913d3d; background: #fff1f1; }
 .assistant-quick-actions .assistant-clear-history { margin-left: auto; border-color: #f0dada; color: #a85252; }
 .assistant-quick-actions .assistant-clear-history:hover:not(:disabled) { border-color: #e7bcbc; color: #963d3d; background: #fff8f8; }
 .assistant-messages { display: grid; align-content: start; gap: 13px; min-height: 260px; max-height: 58vh; overflow-y: auto; padding: 18px; border: 1px solid #edf0f5; border-radius: 10px; background: #fafbfd; }

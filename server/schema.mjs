@@ -222,12 +222,12 @@ export const assistantMessageSchema = z.object({
   attachmentText: z.string().max(8000).optional(),
   attachmentImages: z.array(z.object({
     mimeType: z.enum(["image/jpeg", "image/png", "image/webp"]),
-    data: z.string().min(1).max(4_300_000)
+    data: z.string().min(1).max(49_000_000)
   }).strict()).max(8).optional(),
   localDate: date
 }).strict().superRefine((value, context) => {
   const imageSize = (value.attachmentImages ?? []).reduce((total, image) => total + image.data.length, 0);
-  if (imageSize > 4_300_000) {
+  if (imageSize > 49_000_000) {
     context.addIssue({ code: "custom", path: ["attachmentImages"], message: "Image attachments exceed the request limit." });
   }
 });
