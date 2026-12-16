@@ -1,0 +1,307 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import { AssistantProposalCard } from "./AssistantProposalCard";
+import type { Card, FinancialGoal } from "./finance";
+import {
+  cancelAssistantProposal,
+  confirmAssistantProposal,
+  editAssistantProposal,
+  fetchAssistantMessages,
+  sendAssistantMessage,
+  undoAssistantAction
+} from "./serverStorage";
+import type { AssistantActionProposal, AssistantMessage } from "./serverStorage";
+
+interface SpeechRecognitionEventLike extends Event {
+  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+}
+
+interface SpeechWindow extends Window {
+  SpeechRecognition?: new () => SpeechRecognitionLike;
+  webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+}
+
+function localDateString() {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+export function AssistantPage({
+  enabled,
+  writesReady,
+  categories,
+  accounts,
+  transferAccounts,
+  goals,
+  cards,
+  onDocumentChanged
+}: {
+  enabled: boolean;
+  writesReady: boolean;
+  categories: string[];
+  accounts: string[];
+  transferAccounts: string[];
+  goals: FinancialGoal[];
+  cards: Card[];
+  onDocumentChanged: () => Promise<void>;
+}) {
+  const [messages, setMessages] = useState<AssistantMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [attachmentText, setAttachmentText] = useState("");
+  const [attachmentImages, setAttachmentImages] = useState<{ mimeType: string; data: string }[]>([]);
+  const [attachmentName, setAttachmentName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [error, setError] = useState("");
+  const endRef = useRef<HTMLDivElement>(null);
+
+  const refresh = useCallback(async () => {
+    setMessages(await fetchAssistantMessages());
+    setError("");
+  }, []);
+
+  useEffect(() => {
+    if (!enabled) return;
+    void refresh().catch((loadError: unknown) => {
+      setError(loadError instanceof Error ? loadError.message : "Não foi possível carregar o histórico.");
+    });
+  }, [enabled, refresh]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+  }, [messages]);
+
+  const send = async (text: string) => {
+    if ((!text.trim() && !attachmentName) || busy || !enabled) return;
+    setBusy(true);
+    setError("");
+    try {
+      const message = text.trim() || "Analise o anexo e mostre os dados financeiros identificados antes de propor qualquer gravação.";
+      await sendAssistantMessage(message, localDateString(), attachmentText || undefined, attachmentImages);
+      setDraft("");
+      setAttachmentText("");
+      setAttachmentImages([]);
+      setAttachmentName("");
+      await refresh();
+    } catch (sendError) {
+      setError(sendError instanceof Error ? sendError.message : "Não foi possível enviar a mensagem.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void send(draft);
+  };
+
+  const startVoiceInput = () => {
+    const speechWindow = window as SpeechWindow;
+    const Constructor = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
+    if (!Constructor) {
+      setError("Este navegador não oferece transcrição de voz. Você pode digitar a mensagem.");
+      return;
+    }
+    const recognition = new Constructor();
+    recognition.lang = "pt-BR";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript?.trim();
+      if (transcript) setDraft((current) => current ? `${current} ${transcript}` : transcript);
+      setListening(false);
+    };
+    recognition.onerror = (event) => {
+      setError(`Não foi possível transcrever o áudio (${event.error}).`);
+      setListening(false);
+    };
+    recognition.onend = () => setListening(false);
+    try {
+      recognition.start();
+      setListening(true);
+      setError("");
+    } catch (startError) {
+      setError(startError instanceof Error ? startError.message : "Não foi possível iniciar o microfone.");
+    }
+  };
+
+  const loadAttachment = async (file: File) => {
+    setError("");
+    if (file.size > 3 * 1024 * 1024) {
+      setError("O anexo excede o limite de 3 MB.");
+      return;
+    }
+    try {
+      if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
+        const [pdfjsLib, worker] = await Promise.all([
+          import("pdfjs-dist/legacy/build/pdf.mjs"),
+          import("pdfjs-dist/legacy/build/pdf.worker.mjs?url")
+        ]);
+        pdfjsLib.GlobalWorkerOptions.workerSrc = worker.default;
+        const pdfDocument = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+        if (pdfDocument.numPages > 8) {
+          setError("O PDF pode ter no máximo 8 páginas.");
+          return;
+        }
+        const pages: string[] = [];
+        const pdfPages: { page: Awaited<ReturnType<typeof pdfDocument.getPage>>; text: string }[] = [];
+        for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += 1) {
+          const page = await pdfDocument.getPage(pageNumber);
+          const content = await page.getTextContent();
+          const pageText = content.items.map((item) => "str" in item ? item.str : "").join(" ");
+          pages.push(pageText);
+          pdfPages.push({ page, text: pageText });
+        }
+        const extractedText = pages.join("\n").trim();
+        if (extractedText.length > 8000) {
+          setError("O texto extraído do PDF excede 8.000 caracteres. Divida o arquivo e anexe apenas as páginas necessárias.");
+          return;
+        }
+        const imagePages = pdfPages.filter((item) => item.text.trim().length < 120);
+        const images: { mimeType: string; data: string }[] = [];
+        for (const { page } of imagePages) {
+          const originalViewport = page.getViewport({ scale: 1 });
+          const scale = Math.min(1, 1200 / originalViewport.width, 1600 / originalViewport.height);
+          const viewport = page.getViewport({ scale });
+          const canvas = window.document.createElement("canvas");
+          canvas.width = Math.ceil(viewport.width);
+          canvas.height = Math.ceil(viewport.height);
+          const context = canvas.getContext("2d");
+          if (!context) throw new Error("Não foi possível preparar a imagem da página do PDF.");
+          await page.render({ canvasContext: context, viewport }).promise;
+          const blob = await new Promise<Blob>((resolve, reject) => {
+            canvas.toBlob((result) => result ? resolve(result) : reject(new Error("Não foi possível converter uma página do PDF.")), "image/jpeg", 0.72);
+          });
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onerror = () => reject(new Error("Não foi possível ler uma página do PDF."));
+            reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Formato da página do PDF inválido."));
+            reader.readAsDataURL(blob);
+          });
+          const separator = dataUrl.indexOf(",");
+          if (separator < 0) throw new Error("Formato da página do PDF inválido.");
+          images.push({ mimeType: "image/jpeg", data: dataUrl.slice(separator + 1) });
+          if (images.reduce((sum, image) => sum + image.data.length, 0) > 4_000_000) {
+            throw new Error("As páginas digitalizadas do PDF excedem o limite de envio de imagens.");
+          }
+        }
+        setAttachmentText(extractedText);
+        setAttachmentImages(images);
+      } else if (["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error("Não foi possível ler a imagem selecionada."));
+          reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Formato da imagem inválido."));
+          reader.readAsDataURL(file);
+        });
+        const separator = dataUrl.indexOf(",");
+        if (separator < 0) throw new Error("Formato da imagem inválido.");
+        setAttachmentImages([{ mimeType: file.type, data: dataUrl.slice(separator + 1) }]);
+        setAttachmentText("");
+      } else if (/\.(txt|csv|json)$/i.test(file.name)) {
+        const text = await file.text();
+        if (text.length > 8000) {
+          setError("O arquivo excede 8.000 caracteres. Divida o arquivo e anexe apenas os dados necessários.");
+          return;
+        }
+        setAttachmentText(text);
+        setAttachmentImages([]);
+      } else {
+        setError("Anexe um PDF com texto, imagem PNG/JPG/WebP ou arquivo TXT/CSV/JSON.");
+        return;
+      }
+      setAttachmentName(file.name);
+    } catch (attachmentError) {
+      setError(attachmentError instanceof Error ? attachmentError.message : "Não foi possível ler o arquivo selecionado.");
+    }
+  };
+
+  const runAction = async (action: () => Promise<unknown>, refreshDocument = false) => {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+      if (refreshDocument) await onDocumentChanged();
+      await refresh();
+      return true;
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : "Não foi possível concluir a ação.");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveEditedProposal = (id: string, proposal: AssistantActionProposal): Promise<boolean> =>
+    runAction(() => editAssistantProposal(id, proposal));
+
+  if (!enabled) {
+    return <section className="assistant-disabled panel">
+      <h2>Assistente disponível na versão conectada</h2>
+      <p>Entre no ACSALE pelo servidor para usar o histórico persistente, as consultas e as propostas de lançamento.</p>
+    </section>;
+  }
+
+  return <section className="assistant-panel panel">
+    <div className="assistant-disclosure">
+      <span aria-hidden="true">ⓘ</span>
+      <p>As mensagens, o contexto financeiro e imagens enviadas são compartilhados com a Morph; PDFs e arquivos de texto são extraídos localmente. PDFs digitalizados são convertidos em imagens para análise. Respostas podem conter erros. O assistente não acessa bancos nem executa pagamentos. Um anexo só é enviado quando você enviar a mensagem.</p>
+    </div>
+    <div className="assistant-quick-actions" aria-label="Perguntas rápidas">
+      <button type="button" disabled={busy} onClick={() => setDraft("Registrar uma entrada: ")}>＋ Registrar entrada</button>
+      <button type="button" disabled={busy} onClick={() => setDraft("Registrar uma saída: ")}>− Registrar saída</button>
+      <button type="button" disabled={busy} onClick={() => void send("Quais contas vencem nos próximos sete dias?")}>Contas da semana</button>
+      <button type="button" disabled={busy} onClick={() => void send("Como está o progresso das minhas metas?")}>Como está a meta?</button>
+    </div>
+    <div className="assistant-messages" aria-live="polite">
+      {messages.length === 0 && <div className="assistant-empty">
+        <span className="assistant-mark">✦</span>
+        <h2>Seu assistente financeiro</h2>
+        <p>Pergunte sobre saldos, metas, vencimentos ou histórico. Para registrar algo, a proposta aparece para sua confirmação antes de salvar.</p>
+      </div>}
+      {messages.map((message) => <article key={message.id} className={`assistant-message ${message.role === "user" ? "assistant-user-message" : "assistant-reply-message"}`}>
+        <div className="assistant-message-label">{message.role === "user" ? "Você" : "Assistente"}<time>{new Date(message.createdAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</time></div>
+        <p>{message.content}</p>
+        {message.proposals.map((record) => <AssistantProposalCard
+          key={record.proposalId}
+          record={record}
+          busy={busy}
+          writesReady={writesReady}
+          categories={categories}
+          accounts={accounts}
+          transferAccounts={transferAccounts}
+          goals={goals}
+          cards={cards}
+          onConfirm={(id) => void runAction(() => confirmAssistantProposal(id), true)}
+          onCancel={(id) => void runAction(() => cancelAssistantProposal(id))}
+          onEdit={saveEditedProposal}
+          onUndo={(id) => void runAction(() => undoAssistantAction(id), true)}
+          onInvalid={setError}
+        />)}
+      </article>)}
+      <div ref={endRef} />
+    </div>
+    {error && <p className="assistant-error" role="alert">{error}</p>}
+    {attachmentName && <div className="assistant-attachment"><span>📎 {attachmentName} — {attachmentImages.length ? `${attachmentImages.length} imagem(ns) pronta(s) para análise pela Morph` : "conteúdo extraído localmente"}; aguardando envio.</span><button type="button" onClick={() => { setAttachmentName(""); setAttachmentText(""); setAttachmentImages([]); }}>Remover</button></div>}
+    <form className="assistant-composer" onSubmit={handleSubmit}>
+      <textarea value={draft} maxLength={4000} onChange={(event) => setDraft(event.target.value)} placeholder="Escreva sua pergunta ou o que deseja registrar..." aria-label="Mensagem para o assistente" disabled={busy} />
+      <div className="assistant-composer-actions">
+        <label className="assistant-tool-button">＋ Anexar arquivo<input type="file" accept=".txt,.csv,.json,.pdf,image/jpeg,image/png,image/webp,application/pdf,text/plain,text/csv,application/json" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void loadAttachment(file); }} /></label>
+        <button type="button" className="assistant-tool-button" disabled={busy || listening} onClick={startVoiceInput}>{listening ? "Ouvindo..." : "🎙 Falar"}</button>
+        <span className="assistant-composer-spacer" />
+        <button type="submit" className="button button-primary" disabled={busy || (!draft.trim() && !attachmentName)}>{busy ? "Aguarde..." : "Enviar"}</button>
+      </div>
+      <small>O áudio transcrito aparece no campo para revisão. Não enviamos até você pressionar Enviar.</small>
+    </form>
+  </section>;
+}

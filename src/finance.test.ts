@@ -86,6 +86,21 @@ describe("account balance", () => {
     expect(calculateAccountBalance({ ...account, openingBalanceCents: null }, entries)).toBeNull();
     expect(calculateAccountBalance({ ...account, balanceDate: "" }, entries)).toBeNull();
   });
+
+  it("counts settled transfers between accounts without treating them as income or expense", () => {
+    const source = {
+      id: "checking", name: "Conta principal", institution: "Banco", type: "Conta corrente",
+      openingBalanceCents: 50000, balanceDate: "2026-12-10", owner: "Pessoal"
+    };
+    const destination = { ...source, id: "savings", name: "Cofrinho", openingBalanceCents: 0 };
+    const transfers = [
+      { id: "out", amountCents: 10000, fromAccount: "Conta principal", toAccount: "Cofrinho", date: "2026-12-11", status: "settled" as const, scope: "personal" as const, description: "Aporte" },
+      { id: "planned", amountCents: 5000, fromAccount: "Conta principal", toAccount: "Cofrinho", date: "2026-12-12", status: "planned" as const, scope: "personal" as const, description: "Aporte futuro" }
+    ];
+    expect(calculateAccountBalance(source, [], transfers)).toBe(40000);
+    expect(calculateAccountBalance(destination, [], transfers)).toBe(10000);
+    expect(calculateMonth([], "2026-12").actualNet).toBe(0);
+  });
 });
 
 describe("emergency reserve targets", () => {

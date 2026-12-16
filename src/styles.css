@@ -660,6 +660,56 @@ h1 { font-size: 32px; }
 .reminder-options legend { padding: 0 5px; color: #6f7c92; font-size: 11px; font-weight: 700; }
 .reminder-options .check-field { padding: 0; }
 .reminder-options .check-field input { width: 14px; height: 14px; }
+.assistant-panel { display: grid; gap: 16px; }
+.assistant-disclosure { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid #e6ebf7; border-radius: 9px; color: #66748c; background: #f8faff; }
+.assistant-disclosure > span { color: #5874de; font-size: 16px; }
+.assistant-disclosure p { margin: 0; font-size: 12px; line-height: 1.55; }
+.assistant-quick-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.assistant-quick-actions button, .assistant-tool-button { min-height: 38px; padding: 0 12px; border: 1px solid #e4e9f2; border-radius: 8px; color: #576781; background: #fff; font-size: 12px; font-weight: 600; }
+.assistant-quick-actions button:hover, .assistant-tool-button:hover { border-color: #cbd5f7; color: #4a66d3; background: #f8f9ff; }
+.assistant-quick-actions button:disabled, .assistant-tool-button:disabled { cursor: not-allowed; opacity: .6; }
+.assistant-messages { display: grid; align-content: start; gap: 13px; min-height: 260px; max-height: 58vh; overflow-y: auto; padding: 18px; border: 1px solid #edf0f5; border-radius: 10px; background: #fafbfd; }
+.assistant-empty { display: grid; justify-items: center; align-content: center; min-height: 220px; text-align: center; }
+.assistant-mark { color: #5674e2; font-size: 27px; }
+.assistant-empty h2 { margin: 8px 0 6px; color: #394862; font-size: 18px; }
+.assistant-empty p { max-width: 470px; margin: 0; color: #8490a3; font-size: 13px; line-height: 1.55; }
+.assistant-message { width: min(86%, 760px); padding: 13px 15px; border: 1px solid #e9edf4; border-radius: 11px; color: #53617a; background: #fff; }
+.assistant-user-message { justify-self: end; border-color: #e1e7ff; background: #f2f5ff; }
+.assistant-reply-message { justify-self: start; }
+.assistant-message-label { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 7px; color: #42526e; font-size: 11px; font-weight: 700; }
+.assistant-message-label time { color: #9aa4b4; font-size: 10px; font-weight: 400; }
+.assistant-message > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }
+.assistant-proposal { margin-top: 12px; padding: 13px; border: 1px solid #dfe6f3; border-radius: 9px; background: #fff; }
+.assistant-proposal.confirmed { border-color: #cce9dd; }
+.assistant-proposal.cancelled { border-color: #eceef2; background: #fbfbfc; }
+.assistant-proposal-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; color: #3e4e68; font-size: 13px; }
+.assistant-proposal-heading span { padding: 4px 8px; border-radius: 20px; color: #4b67d3; background: #eef1ff; font-size: 10px; }
+.assistant-proposal-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 16px; margin: 0; }
+.assistant-proposal-details div { min-width: 0; }
+.assistant-proposal-details dt { margin-bottom: 3px; color: #929daf; font-size: 10px; }
+.assistant-proposal-details dd { margin: 0; color: #475670; overflow-wrap: anywhere; font-size: 12px; font-weight: 600; }
+.assistant-card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
+.assistant-action-status { color: #48866b; font-size: 11px; }
+.assistant-audit { display: grid; gap: 4px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #edf0f5; color: #8792a4; font-size: 10px; line-height: 1.4; }
+.assistant-edit-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.assistant-edit-form label { display: grid; gap: 4px; color: #76839a; font-size: 10px; font-weight: 600; }
+.assistant-edit-form input, .assistant-edit-form select { min-width: 0; height: 36px; padding: 0 8px; border: 1px solid #e1e6ef; border-radius: 7px; color: #475670; background: #fff; font-size: 12px; }
+.assistant-edit-form .assistant-card-actions { grid-column: 1 / -1; }
+.assistant-installment-edit { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; padding: 9px; border: 1px solid #e8ecf3; border-radius: 8px; }
+.assistant-error { margin: 0; padding: 10px 12px; border-radius: 7px; color: #a64c45; background: #fff1ef; font-size: 12px; }
+.assistant-attachment { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border: 1px solid #e4e9f2; border-radius: 7px; color: #69778e; background: #fbfcfe; font-size: 11px; }
+.assistant-attachment button { flex: 0 0 auto; border: 0; color: #536fdc; background: transparent; font-size: 11px; font-weight: 700; }
+.assistant-composer { display: grid; gap: 9px; }
+.assistant-composer textarea { width: 100%; min-height: 94px; resize: vertical; padding: 12px 13px; border: 1px solid #e0e5ef; border-radius: 9px; color: #3f4e67; background: #fff; font-size: 13px; line-height: 1.5; }
+.assistant-composer textarea:focus { border-color: #9aabef; }
+.assistant-composer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.assistant-tool-button { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.assistant-tool-button input { display: none; }
+.assistant-composer-spacer { flex: 1; }
+.assistant-composer > small { color: #929daf; font-size: 10px; }
+.assistant-disabled { padding: 25px; }
+.assistant-disabled h2 { color: #35445e; font-size: 18px; }
+.assistant-disabled p { margin: 0; color: #78859b; font-size: 13px; }
 
 @media (max-width: 900px) {
   .topbar { height: 64px; }
@@ -681,4 +731,9 @@ h1 { font-size: 32px; }
   .notification-center { top: 58px; right: 10px; }
   .notification-item-heading { flex-direction: column; gap: 3px; }
   .allocation-row { grid-template-columns: minmax(0, 1fr) minmax(110px, .8fr) 32px; }
+  .assistant-messages { max-height: 60vh; padding: 12px; }
+  .assistant-message { width: 96%; }
+  .assistant-proposal-details { grid-template-columns: 1fr; }
+  .assistant-edit-form { grid-template-columns: 1fr; }
+ .assistant-installment-edit { grid-template-columns: 1fr; }
 }

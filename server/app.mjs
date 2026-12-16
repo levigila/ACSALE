@@ -7,7 +7,167 @@ import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { sendNotification, setVapidDetails } from "web-push";
 import { createDailyAlerts } from "./alerts.mjs";
-import { financialInsightsSchema, pushSubscriptionRemovalSchema, pushSubscriptionSchema, updateSchema } from "./schema.mjs";
+import {
+  assistantMessageSchema,
+  assistantProposalEditSchema,
+  assistantProposalListSchema,
+  financialInsightsSchema,
+  pushSubscriptionRemovalSchema,
+  pushSubscriptionSchema,
+  updateSchema
+} from "./schema.mjs";
+import {
+  assistantSystemPrompt,
+  buildAssistantContext,
+  explicitlyMentionsDate,
+  extractAmountCandidates,
+  extractAssistantResponse
+} from "./assistant.mjs";
+
+function isValidISODate(value) {
+  return Number.isFinite(Date.parse(`${value}T00:00:00Z`)) &&
+    new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+}
+
+function normalizeAssistantText(value) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function containsAssistantPhrase(text, phrase) {
+  const normalizedPhrase = normalizeAssistantText(phrase);
+  return normalizedPhrase.length > 0 && ` ${normalizeAssistantText(text)} `.includes(` ${normalizedPhrase} `);
+}
+
+function identifiesAccount(account, accounts, text) {
+  if (containsAssistantPhrase(text, account)) return true;
+  const tokens = normalizeAssistantText(account).split(" ").filter((token) => token.length > 2);
+  const uniqueTokens = tokens.filter((token) => accounts.every((other) =>
+    other === account || !normalizeAssistantText(other).split(" ").includes(token)
+  ));
+  return uniqueTokens.some((token) => containsAssistantPhrase(text, token));
+}
+
+function identifiesCategory(category, text) {
+  if (containsAssistantPhrase(text, category)) return true;
+  const normalizedCategory = normalizeAssistantText(category);
+  const categoryAliases = {
+    educacao: ["pos", "pos graduacao", "curso", "faculdade", "escola"],
+    salario: ["adiantamento", "salario"],
+    "renda extra": ["vendi", "venda", "freelance", "bico"],
+    alimentacao: ["mercado", "supermercado", "restaurante", "comida"],
+    transporte: ["uber", "gasolina", "combustivel", "onibus"],
+    moradia: ["aluguel", "condominio", "conta de luz", "conta de agua"],
+    saude: ["farmacia", "consulta", "medico"]
+  };
+  return (categoryAliases[normalizedCategory] ?? []).some((alias) => containsAssistantPhrase(text, alias));
+}
+
+function identifiesScope(scope, text) {
+  const normalized = normalizeAssistantText(text);
+  if (scope === "partner") return /\b(acsa|dela|parceira)\b/.test(normalized);
+  if (scope === "shared") return /\b(juntos|nosso|nossa|nossos|nossas|a gente|do casal)\b/.test(normalized);
+  return /\b(eu|meu|minha|meus|minhas|recebi|paguei|gastei|comprei|vendi|anotei|registre|registrar)\b/.test(normalized);
+}
+
+function consumesExplicitAmounts(proposals, sourceText) {
+  const amounts = extractAmountCandidates(sourceText);
+  if (!amounts.length && sourceText.includes("[Imagem anexada;")) return true;
+  const remaining = new Map();
+  for (const amount of amounts) remaining.set(amount, (remaining.get(amount) ?? 0) + 1);
+  for (const proposal of proposals) {
+    const values = proposal.type === "entry" || proposal.type === "transfer"
+      ? [proposal.amountCents]
+      : proposal.type === "goal"
+        ? [proposal.targetCents, proposal.currentCents, proposal.monthlyContributionCents].filter(Number.isSafeInteger)
+        : proposal.type === "card"
+          ? [proposal.limitCents, proposal.usedLimitCents].filter(Number.isSafeInteger)
+          : proposal.installments.map((installment) => installment.amountCents);
+    for (const amount of values) {
+      const count = remaining.get(amount) ?? 0;
+      if (count < 1) return false;
+      remaining.set(amount, count - 1);
+    }
+  }
+  return true;
+}
+
+function isSimulationRequest(text) {
+  return /\b(vale a pena|compensa|simula(?:r|ção)?|quanto seria|qual cenário|melhor pagar|devo parcelar)\b/i.test(text);
+}
+
+function validateAssistantProposal(proposal, sourceText, today, data, accounts) {
+  const imageAttached = sourceText.includes("[Imagem anexada;");
+  if (proposal.type === "entry") {
+    const supportedIntent = /\b(receb[ií]|recebemos|paguei|pagamos|gastei|gastamos|comprei|compramos|vendi|vendemos|registre|registrar|anote|anotar|adiciona|adicionar|lance|lançar|caiu)\b/i.test(sourceText) ||
+      sourceText.includes("[Conteúdo do anexo]") || imageAttached;
+    if (!supportedIntent) return "Diga se deseja registrar esse lançamento.";
+    if (!explicitlyMentionsDate(sourceText, proposal.date, today) && !imageAttached) return "Informe ou confirme a data do lançamento.";
+    if (!accounts.includes(proposal.account) || (!identifiesAccount(proposal.account, accounts, sourceText) && !imageAttached)) return "Informe qual conta ou cartão cadastrado deve ser usado.";
+    if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, sourceText) && !imageAttached)) return "Confirme a categoria; não vou escolher uma sem informação.";
+    if (!identifiesScope(proposal.scope, sourceText)) return "Confirme se é seu, da Acsa ou de vocês juntos.";
+    if (/\bfatura\b|pagamento\s+(da|de)\s+(fatura|cart[aã]o)/i.test(sourceText) && proposal.kind === "expense") return "Pagamento de fatura não será uma nova despesa.";
+  } else if (proposal.type === "transfer") {
+    if (!/\btransfer[eê]ncia|transferir|transferi|mover|movimentar|cofrinho\b/i.test(sourceText)) return "Confirme que deseja registrar uma transferência.";
+    if (!accounts.includes(proposal.fromAccount) || !accounts.includes(proposal.toAccount) ||
+        ((!identifiesAccount(proposal.fromAccount, accounts, sourceText) || !identifiesAccount(proposal.toAccount, accounts, sourceText)) && !imageAttached)) {
+      return "Informe claramente as contas de origem e destino cadastradas.";
+    }
+    if (!explicitlyMentionsDate(sourceText, proposal.date, today) && !imageAttached) return "Informe ou confirme a data da transferência.";
+    if (!identifiesScope(proposal.scope, sourceText)) return "Confirme se a transferência é sua, da Acsa ou conjunta.";
+  } else if (proposal.type === "goal") {
+    const goal = data.goals.find((item) => item.id === proposal.goalId);
+    if (!goal || !containsAssistantPhrase(sourceText, goal.name)) return "Informe qual meta cadastrada deseja alterar.";
+    if (!/\b(meta|objetivo|aporte|guardar|casamento|reserva)\b/i.test(sourceText)) return "Confirme que deseja alterar essa meta.";
+    const proposedName = proposal.name;
+    if (proposedName !== undefined && !containsAssistantPhrase(sourceText, proposedName)) return "Informe o novo nome exato da meta.";
+    if (proposal.targetDate !== undefined && proposal.targetDate && !explicitlyMentionsDate(sourceText, proposal.targetDate, today)) return "Informe a data exata da meta.";
+    if (proposal.targetDate === "" && !/\b(sem prazo|remover prazo|sem data)\b/i.test(sourceText)) return "Confirme que deseja remover o prazo da meta.";
+  } else if (proposal.type === "installment") {
+    if (!/\b(parcel|vezes|entrada)\b/i.test(sourceText)) return "Confirme que deseja registrar um parcelamento.";
+    if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, sourceText) && !imageAttached)) return "Confirme a categoria das parcelas.";
+    if (!accounts.includes(proposal.account) || (!identifiesAccount(proposal.account, accounts, sourceText) && !imageAttached)) return "Informe qual conta ou cartão cadastrado deve ser usado nas parcelas.";
+    if (!identifiesScope(proposal.scope, sourceText)) return "Confirme se as parcelas são suas, da Acsa ou conjuntas.";
+    if (!explicitlyMentionsDate(sourceText, proposal.installments[0].date, today) && !imageAttached) return "Informe a data da primeira parcela.";
+    for (let index = 1; index < proposal.installments.length; index += 1) {
+      const previous = new Date(`${proposal.installments[index - 1].date}T00:00:00Z`);
+      const year = previous.getUTCFullYear();
+      const month = previous.getUTCMonth() + 1;
+      const day = Math.min(previous.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
+      const expected = new Date(Date.UTC(year, month, day));
+      if (proposal.installments[index].date !== expected.toISOString().slice(0, 10)) return "As datas das parcelas precisam seguir a periodicidade mensal informada.";
+    }
+    if (proposal.installments.slice(1).some((item) => item.status !== "planned")) return "Somente a primeira parcela pode ser marcada como paga sem confirmação individual.";
+  } else if (proposal.type === "card") {
+    const card = data.cards.find((item) => item.id === proposal.cardId);
+    if (!card || (!containsAssistantPhrase(sourceText, card.name) && !imageAttached)) return "Informe qual cartão cadastrado deseja alterar.";
+    if (proposal.limitCents !== undefined && !/\b(limite|aumentar|reduzir)\b/i.test(sourceText)) return "Confirme o novo limite total do cartão.";
+    if (proposal.usedLimitCents !== undefined && !/\b(utilizado|utilizada|usado|usada|gasto|gastos|ocupado|ocupada)\b/i.test(sourceText)) return "Confirme que deseja alterar o limite utilizado.";
+    if (proposal.limitCents === undefined && proposal.usedLimitCents === undefined) return "Informe o novo limite ou valor utilizado.";
+  }
+  return null;
+}
+
+function validateStoredProposal(proposal, data) {
+  const accountNames = new Set((data?.accounts ?? []).map((account) => account.name));
+  const accountOrCardNames = new Set([...accountNames, ...(data?.cards ?? []).map((card) => card.name)]);
+  if (proposal.type === "entry") {
+    return data?.categories.includes(proposal.category) && accountOrCardNames.has(proposal.account) && isValidISODate(proposal.date);
+  }
+  if (proposal.type === "transfer") {
+    return accountNames.has(proposal.fromAccount) && accountNames.has(proposal.toAccount) &&
+      proposal.fromAccount !== proposal.toAccount && isValidISODate(proposal.date);
+  }
+  if (proposal.type === "goal") {
+    return data?.goals.some((goal) => goal.id === proposal.goalId) &&
+      (proposal.targetDate === undefined || proposal.targetDate === "" || isValidISODate(proposal.targetDate));
+  }
+  if (proposal.type === "card") return data?.cards.some((card) => card.id === proposal.cardId);
+  if (proposal.type === "installment") {
+    if (!data?.categories.includes(proposal.category) || !accountOrCardNames.has(proposal.account)) return false;
+    return proposal.installments.every((item) => isValidISODate(item.date));
+  }
+  return false;
+}
 
 export function createApp({
   repository,
@@ -43,7 +203,7 @@ export function createApp({
     res.set("Cache-Control", "no-store");
     next();
   });
-  app.use(express.json({ limit: "2mb", strict: true }));
+  app.use(express.json({ limit: "5mb", strict: true }));
   app.use(session({
     name: production ? "__Host-acsale.sid" : "acsale.sid",
     secret: sessionSecret,
@@ -77,6 +237,13 @@ export function createApp({
     standardHeaders: "draft-8",
     legacyHeaders: false,
     message: { error: "Limite de geração de insights atingido. Tente novamente mais tarde." }
+  });
+  const assistantLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 30,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { error: "Limite de mensagens do assistente atingido. Tente novamente mais tarde." }
   });
   const alertJobLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -253,6 +420,194 @@ export function createApp({
     try {
       await repository.deletePushSubscription(parsed.data.endpoint);
       res.json({ subscribed: false });
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.get("/api/assistant/messages", async (_req, res, next) => {
+    try {
+      res.json({ messages: await repository.listAssistantMessages() });
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.post("/api/assistant/messages", assistantLimiter, async (req, res, next) => {
+    if (!morphApiKey) return res.status(503).json({ error: "Assistente indisponível. Configure MORPH_API_KEY nos segredos do servidor." });
+    const parsed = assistantMessageSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Mensagem inválida ou longa demais." });
+    if (!isValidISODate(parsed.data.localDate)) return res.status(400).json({ error: "A data local informada é inválida." });
+    try {
+      const document = await repository.read();
+      if (!document.data) return res.status(409).json({ error: "Cadastre ou importe seus dados financeiros antes de usar o assistente." });
+
+      const attachmentText = parsed.data.attachmentText?.trim() ?? "";
+      const images = parsed.data.attachmentImages ?? [];
+      if (images.some((image) => !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data) || image.data.length % 4 === 1)) {
+        return res.status(400).json({ error: "O arquivo de imagem não está em base64 válido." });
+      }
+      const userContent = [
+        parsed.data.message,
+        attachmentText ? `\n[Conteúdo do anexo]\n${attachmentText}` : "",
+        images.length ? "\n[Imagem anexada; conteúdo visual enviado junto para análise]" : ""
+      ].join("");
+      const context = buildAssistantContext(document.data, userContent, parsed.data.localDate);
+      const history = await repository.listAssistantMessages(12);
+      let response;
+      try {
+        response = await fetch("https://api.morphllm.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${morphApiKey}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: "morph-glm53flash",
+            temperature: 0.1,
+            max_tokens: 1800,
+            reasoning_effort: "none",
+            messages: [
+              { role: "system", content: assistantSystemPrompt },
+              ...history.map(({ role, content }) => ({ role, content })),
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: JSON.stringify({ message: userContent, financialContext: context }) },
+                  ...images.map((image) => ({
+                    type: "image_url",
+                    image_url: { url: `data:${image.mimeType};base64,${image.data}` }
+                  }))
+                ]
+              }
+            ]
+          }),
+          signal: AbortSignal.timeout(25000)
+        });
+      } catch (error) {
+        if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+          return res.status(504).json({ error: "O assistente demorou para responder. Tente novamente." });
+        }
+        return res.status(502).json({ error: "Não foi possível conectar ao serviço de IA." });
+      }
+      if (!response.ok) return res.status(502).json({ error: "O serviço de IA não concluiu a solicitação. Tente novamente." });
+      let providerResult;
+      try {
+        providerResult = await response.json();
+      } catch {
+        return res.status(502).json({ error: "O serviço de IA retornou uma resposta inválida." });
+      }
+      const answer = extractAssistantResponse(providerResult?.choices?.[0]?.message?.content);
+      if (!answer || !answer.reply.trim() || answer.reply.length > 3000) {
+        return res.status(502).json({ error: "O serviço de IA retornou uma resposta em formato inválido." });
+      }
+
+      let proposals = [];
+      let reply = answer.reply.trim();
+      const rawProposals = answer.proposals ?? (answer.proposal === null || answer.proposal === undefined ? [] : [answer.proposal]);
+      if (rawProposals.length && !isSimulationRequest(userContent)) {
+        const parsedProposals = assistantProposalListSchema.safeParse(rawProposals.map((proposal) =>
+          proposal && typeof proposal === "object" && !("type" in proposal) ? { type: "entry", ...proposal } : proposal
+        ));
+        if (parsedProposals.success) {
+          const data = document.data;
+          const existingAccounts = [...data.accounts.map((account) => account.name), ...data.cards.map((card) => card.name)];
+          const supportedProposals = [];
+          let clarification = "";
+          for (const proposal of parsedProposals.data) {
+            const reason = validateAssistantProposal(proposal, userContent, parsed.data.localDate, data, existingAccounts);
+            if (reason) {
+              clarification ||= reason;
+              continue;
+            }
+            if (proposal.type === "entry" && !isValidISODate(proposal.date)) continue;
+            if (proposal.type === "transfer" &&
+                (!data.accounts.some((account) => account.name === proposal.fromAccount) ||
+                 !data.accounts.some((account) => account.name === proposal.toAccount) ||
+                 !isValidISODate(proposal.date))) continue;
+            if (proposal.type === "installment" &&
+                proposal.installments.some((installment) => !isValidISODate(installment.date))) continue;
+            if (proposal.type === "goal" && proposal.targetDate && !isValidISODate(proposal.targetDate)) continue;
+            supportedProposals.push(proposal);
+          }
+          if (supportedProposals.length && consumesExplicitAmounts(supportedProposals, userContent)) {
+            proposals = supportedProposals;
+          } else if (supportedProposals.length) {
+            clarification = "Os valores propostos não correspondem exatamente ao que foi informado. Revise os valores antes de pedir o registro.";
+          }
+          if (clarification && proposals.length === 0) reply = clarification;
+          else if (!proposals.length && isSimulationRequest(userContent)) reply = answer.reply.trim();
+          else if (!proposals.length && rawProposals.length) reply = clarification || "Não consegui validar a proposta com os dados informados. Confira conta, categoria, responsável, valor e data.";
+          else if (proposals.length < parsedProposals.data.length) reply = `${reply}\n\nApresentei somente as ações que consegui validar; confirme ou complete as informações das demais.`;
+        } else {
+          reply = "A resposta sugeriu uma ação em formato inválido; não foi preparado nenhum lançamento. Informe os detalhes novamente.";
+        }
+      } else if (rawProposals.length && isSimulationRequest(userContent)) {
+        reply = answer.reply.trim();
+      }
+
+      const proposalIds = await repository.appendAssistantTurn(userContent, reply, proposals);
+      res.json({ proposalIds });
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.patch("/api/assistant/proposals/:id", async (req, res, next) => {
+    if (!req.params.id || req.params.id.length > 128) return res.status(400).json({ error: "Identificador de proposta inválido." });
+    const parsed = assistantProposalEditSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "A proposta contém dados inválidos." });
+    try {
+      const document = await repository.read();
+      const proposal = parsed.data.proposal;
+      if (!validateStoredProposal(proposal, document.data)) return res.status(400).json({ error: "Revise a proposta: ela deve usar valores, datas e entidades válidas." });
+      const updated = await repository.updateAssistantProposal(req.params.id, proposal);
+      if (!updated) return res.status(409).json({ error: "A proposta não está mais pendente." });
+      res.json({ updated: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.post("/api/assistant/proposals/:id/confirm", async (req, res, next) => {
+    if (!req.params.id || req.params.id.length > 128) return res.status(400).json({ error: "Identificador de proposta inválido." });
+    try {
+      const storedProposal = await repository.getAssistantProposal(req.params.id);
+      if (!storedProposal) return res.status(404).json({ error: "Proposta não encontrada." });
+      const legacyPayload = storedProposal.payload && typeof storedProposal.payload === "object" && !("type" in storedProposal.payload)
+        ? { type: "entry", ...storedProposal.payload }
+        : storedProposal.payload;
+      const parsedProposal = assistantProposalListSchema.safeParse([legacyPayload]);
+      if (!parsedProposal.success) return res.status(400).json({ error: "A proposta armazenada não é válida." });
+      const document = await repository.read();
+      if (!validateStoredProposal(parsedProposal.data[0], document.data)) {
+        return res.status(409).json({ error: "A categoria ou conta foi removida. Edite a proposta e tente novamente." });
+      }
+      const result = await repository.confirmAssistantProposal(req.params.id, document.version, username);
+      if (result.status === "conflict") return res.status(409).json({ error: "Os dados mudaram em outra sessão. Atualize os dados e confirme novamente." });
+      if (result.status === "not_pending") return res.status(409).json({ error: "Esta proposta já foi confirmada ou cancelada." });
+      if (result.status === "invalid_data") return res.status(400).json({ error: "O lançamento não passou pela validação financeira do sistema." });
+      if (result.status !== "confirmed") return res.status(404).json({ error: "Proposta não encontrada." });
+      res.json({ confirmed: true, version: result.version, auditId: result.auditId });
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.post("/api/assistant/proposals/:id/cancel", async (req, res, next) => {
+    if (!req.params.id || req.params.id.length > 128) return res.status(400).json({ error: "Identificador de proposta inválido." });
+    try {
+      const cancelled = await repository.cancelAssistantProposal(req.params.id);
+      if (!cancelled) return res.status(409).json({ error: "A proposta não está mais pendente." });
+      res.json({ cancelled: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.post("/api/assistant/audits/:id/undo", async (req, res, next) => {
+    if (!req.params.id || req.params.id.length > 128) return res.status(400).json({ error: "Identificador de auditoria inválido." });
+    try {
+      const document = await repository.read();
+      const result = await repository.undoAssistantAction(req.params.id, document.version, username);
+      if (result.status === "conflict") return res.status(409).json({ error: "Os dados mudaram em outra sessão. Atualize e tente desfazer novamente." });
+      if (result.status === "changed") return res.status(409).json({ error: "Este lançamento foi alterado depois da confirmação e não pode ser desfeito automaticamente." });
+      if (result.status !== "undone") return res.status(404).json({ error: "Ação não encontrada ou já desfeita." });
+      res.json({ undone: true, version: result.version });
     } catch (error) {
       next(error);
     }

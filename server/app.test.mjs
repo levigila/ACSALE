@@ -45,6 +45,7 @@ describe("authenticated financial storage", () => {
   it("denies unauthenticated access and rejects a different origin", async () => {
     expect((await request(app).get("/api/data")).status).toBe(401);
     expect((await request(app).post("/api/insights").set("Origin", origin).send({})).status).toBe(401);
+    expect((await request(app).get("/api/assistant/messages")).status).toBe(401);
     expect((await request(app).post("/api/password").set("Origin", origin).send({
       currentPassword: password,
       newPassword: "new-secure-password-2026"
@@ -161,6 +162,233 @@ describe("authenticated financial storage", () => {
     });
     expect(response.status).toBe(200);
     expect(response.body.insight).toBe("Primeira observação.\nAcompanhe a meta.");
+  });
+
+  it("persists chat, requires explicit confirmation, audits the entry, and supports undo", async () => {
+    const data = structuredClone(initialData);
+    data.accounts.push({
+      id: "checking",
+      name: "Conta principal",
+      institution: "Banco",
+      type: "Corrente",
+      openingBalanceCents: null,
+      balanceDate: "",
+      owner: "Pessoal"
+    });
+    expect(await repository.write(0, data)).toBe(1);
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Preparei a proposta para registrar o pagamento.",
+        proposal: {
+          kind: "expense",
+          amountCents: 55968,
+          category: "Educação",
+          description: "Pós-graduação",
+          account: "Conta principal",
+          date: "2026-12-15",
+          status: "settled",
+          scope: "personal"
+        }
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const agent = request.agent(app);
+    await login(agent);
+
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Paguei R$ 559,68 da pós na Conta principal hoje",
+      localDate: "2026-12-15"
+    });
+    expect(sent.status).toBe(200);
+    expect(sent.body.proposalIds).toHaveLength(1);
+    expect((await repository.read()).data.entries).toHaveLength(0);
+    const history = await agent.get("/api/assistant/messages");
+    expect(history.status).toBe(200);
+    expect(history.body.messages).toHaveLength(2);
+    expect(history.body.messages[1].proposals[0].proposalStatus).toBe("pending");
+
+    const confirmed = await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body.confirmed).toBe(true);
+    const stored = await repository.read();
+    expect(stored.version).toBe(2);
+    expect(stored.data.entries).toHaveLength(1);
+    expect(stored.data.entries[0]).toMatchObject({
+      kind: "expense",
+      amountCents: 55968,
+      category: "Educação",
+      account: "Conta principal",
+      date: "2026-12-15",
+      status: "settled",
+      confidence: "confirmed"
+    });
+
+    const undone = await agent.post(`/api/assistant/audits/${confirmed.body.auditId}/undo`).set("Origin", origin).send({});
+    expect(undone.status).toBe(200);
+    expect((await repository.read()).data.entries).toHaveLength(0);
+    const updatedHistory = (await agent.get("/api/assistant/messages")).body.messages;
+    expect(updatedHistory[1].proposals[0].proposalStatus).toBe("undone");
+    expect(updatedHistory[1].proposals[0].auditActor).toBe("test-user");
+    expect(updatedHistory[1].proposals[0].auditAfter.amountCents).toBe(55968);
+    expect(updatedHistory[1].proposals[0].undoneAt).toBeTruthy();
+  });
+
+  it("does not create proposals when the model changes the user's amount", async () => {
+    const data = structuredClone(initialData);
+    data.accounts.push({
+      id: "checking",
+      name: "Conta principal",
+      institution: "Banco",
+      type: "Corrente",
+      openingBalanceCents: null,
+      balanceDate: "",
+      owner: "Pessoal"
+    });
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Confirme o lançamento.",
+        proposal: {
+          kind: "expense",
+          amountCents: 55967,
+          category: "Educação",
+          description: "Pós-graduação",
+          account: "Conta principal",
+          date: "2026-12-15",
+          status: "settled",
+          scope: "personal"
+        }
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const response = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Paguei R$ 559,68 da pós na Conta principal hoje",
+      localDate: "2026-12-15"
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.proposalIds).toEqual([]);
+    expect((await repository.read()).data.entries).toHaveLength(0);
+    expect((await agent.get("/api/assistant/messages")).body.messages[1].content).toContain("exatamente");
+  });
+
+  it("sends attached images to the multimodal assistant without exposing them in stored text", async () => {
+    const data = structuredClone(initialData);
+    data.accounts.push({
+      id: "checking", name: "Conta principal", institution: "Banco", type: "checking",
+      openingBalanceCents: null, balanceDate: "", owner: "Pessoal"
+    });
+    await repository.write(0, data);
+    const fetchMock = vi.fn(async (_url, _options) => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Identifiquei uma transação. Revise e confirme antes de salvar.",
+        proposal: {
+          kind: "expense", amountCents: 5000, category: "Educação", description: "Compra identificada no extrato",
+          account: "Conta principal", date: "2026-12-15", status: "settled", scope: "personal"
+        }
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const agent = request.agent(app);
+    await login(agent);
+    const response = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Registre a transação do meu extrato.",
+      localDate: "2026-12-15",
+      attachmentImages: [{ mimeType: "image/png", data: "aGVsbG8=" }]
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.proposalIds).toHaveLength(1);
+    const payload = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(payload.messages.at(-1).content).toContainEqual({
+      type: "image_url",
+      image_url: { url: "data:image/png;base64,aGVsbG8=" }
+    });
+    const history = (await agent.get("/api/assistant/messages")).body.messages;
+    expect(history[0].content).not.toContain("aGVsbG8=");
+    expect(history[1].content).toContain("Revise e confirme");
+    expect((await repository.read()).data.entries).toHaveLength(0);
+  });
+
+  it("cancels a pending proposal without writing an entry", async () => {
+    const data = structuredClone(initialData);
+    const proposalIds = await repository.appendAssistantTurn(
+      "Paguei 100 hoje",
+      "Confira a proposta.",
+      [{
+        type: "entry",
+        kind: "expense",
+        amountCents: 10000,
+        category: "Alimentação",
+        description: "Mercado",
+        account: "A confirmar",
+        date: "2026-12-15",
+        status: "settled",
+        scope: "personal"
+      }]
+    );
+    expect(await repository.write(0, data)).toBe(1);
+    const agent = request.agent(app);
+    await login(agent);
+    const cancelled = await agent.post(`/api/assistant/proposals/${proposalIds[0]}/cancel`).set("Origin", origin).send({});
+    expect(cancelled.status).toBe(200);
+    expect((await repository.read()).data.entries).toHaveLength(0);
+    expect((await agent.get("/api/assistant/messages")).body.messages[1].proposals[0].proposalStatus).toBe("cancelled");
+  });
+
+  it("confirms and undoes multiple transfer, goal, card and installment proposals independently", async () => {
+    const data = structuredClone(initialData);
+    data.accounts = [
+      { id: "cash", name: "Conta principal", institution: "Banco", type: "checking", openingBalanceCents: 50000, balanceDate: "2026-12-14", owner: "Pessoal" },
+      { id: "savings", name: "Cofrinho", institution: "Banco", type: "savings", openingBalanceCents: 0, balanceDate: "2026-12-14", owner: "Pessoal" }
+    ];
+    data.cards.push({
+      id: "card-1", name: "Cartão principal", institution: "Banco", limitCents: 100000,
+      usedLimitCents: 10000, closingDay: 15, dueDay: 25, owner: "Pessoal"
+    });
+    expect(await repository.write(0, data)).toBe(1);
+    const proposals = [
+      {
+        type: "transfer", amountCents: 2500, fromAccount: "Conta principal", toAccount: "Cofrinho",
+        date: "2026-12-15", status: "settled", scope: "personal", description: "Aporte"
+      },
+      { type: "goal", goalId: "wedding", currentCents: 5000 },
+      { type: "card", cardId: "card-1", usedLimitCents: 30000 },
+      {
+        type: "installment", name: "Curso", category: "Educação", account: "Cartão principal", scope: "personal",
+        installments: [
+          { amountCents: 12000, date: "2026-12-15", status: "settled" },
+          { amountCents: 12000, date: "2027-01-15", status: "planned" }
+        ]
+      }
+    ];
+    const proposalIds = await repository.appendAssistantTurn("Confirme as propostas", "Quatro ações preparadas.", proposals);
+    expect(proposalIds).toHaveLength(4);
+    const agent = request.agent(app);
+    await login(agent);
+    const audits = [];
+    for (const id of proposalIds) {
+      const response = await agent.post(`/api/assistant/proposals/${id}/confirm`).set("Origin", origin).send({});
+      expect(response.status).toBe(200);
+      audits.push(response.body.auditId);
+    }
+
+    let updated = (await repository.read()).data;
+    expect(updated.transfers).toHaveLength(1);
+    expect(updated.entries).toHaveLength(2);
+    expect(updated.installmentPlans).toHaveLength(1);
+    expect(updated.goals.find((goal) => goal.id === "wedding").currentCents).toBe(5000);
+    expect(updated.cards[0].usedLimitCents).toBe(30000);
+
+    for (const id of [...audits].reverse()) {
+      const response = await agent.post(`/api/assistant/audits/${id}/undo`).set("Origin", origin).send({});
+      expect(response.status).toBe(200);
+    }
+    updated = (await repository.read()).data;
+    expect(updated.transfers).toEqual([]);
+    expect(updated.entries).toEqual([]);
+    expect(updated.installmentPlans).toEqual([]);
+    expect(updated.goals.find((goal) => goal.id === "wedding").currentCents).toBe(0);
+    expect(updated.cards[0].usedLimitCents).toBe(10000);
   });
 
   it("rejects malformed summaries and reports when the Morph secret is not configured", async () => {

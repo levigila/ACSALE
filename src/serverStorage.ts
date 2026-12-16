@@ -40,8 +40,188 @@ export interface FinancialInsightsSummary {
   }[];
 }
 
+export interface AssistantEntryProposal {
+  type: "entry";
+  kind: "income" | "expense";
+  amountCents: number;
+  category: string;
+  description: string;
+  account: string;
+  date: string;
+  status: "planned" | "settled";
+  scope: "personal" | "partner" | "shared";
+}
+
+export interface AssistantTransferProposal {
+  type: "transfer";
+  amountCents: number;
+  fromAccount: string;
+  toAccount: string;
+  date: string;
+  status: "planned" | "settled";
+  scope: "personal" | "partner" | "shared";
+  description: string;
+}
+
+export interface AssistantGoalProposal {
+  type: "goal";
+  goalId: string;
+  name?: string;
+  targetCents?: number;
+  currentCents?: number;
+  targetDate?: string;
+  monthlyContributionCents?: number;
+}
+
+export interface AssistantCardProposal {
+  type: "card";
+  cardId: string;
+  limitCents?: number | null;
+  usedLimitCents?: number | null;
+}
+
+export interface AssistantInstallmentProposal {
+  type: "installment";
+  name: string;
+  category: string;
+  account: string;
+  scope: "personal" | "partner" | "shared";
+  installments: { amountCents: number; date: string; status: "planned" | "settled" }[];
+}
+
+export type AssistantActionProposal =
+  | AssistantEntryProposal
+  | AssistantTransferProposal
+  | AssistantGoalProposal
+  | AssistantCardProposal
+  | AssistantInstallmentProposal;
+
+export interface AssistantProposalRecord {
+  proposalId: string;
+  proposal: AssistantActionProposal;
+  proposalStatus: "pending" | "confirmed" | "cancelled" | "undone";
+  auditId: string | null;
+  auditActor: string | null;
+  auditCreatedAt: string | null;
+  auditBefore: Record<string, unknown> | null;
+  auditAfter: Record<string, unknown> | null;
+  auditChangeSet: unknown[] | null;
+  undoneAt: string | null;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+  proposals: AssistantProposalRecord[];
+}
+
+function isAuditEntry(value: unknown): value is Record<string, unknown> | null {
+  if (value === null) return true;
+  return Boolean(value && typeof value === "object");
+}
+
+function isAssistantProposal(value: unknown): value is AssistantProposalRecord {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  const proposal = record.proposal as Record<string, unknown> | null;
+  const isCents = (amount: unknown, positive = false): boolean =>
+    typeof amount === "number" && Number.isSafeInteger(amount) && (positive ? amount > 0 : amount >= 0);
+  const isDate = (date: unknown): boolean => typeof date === "string" &&
+    (date === "" || /^\d{4}-\d{2}-\d{2}$/.test(date));
+  const isScope = (scope: unknown): boolean => ["personal", "partner", "shared"].includes(String(scope));
+  const isInstallments = (items: unknown): boolean => Array.isArray(items) && items.length >= 2 &&
+    items.every((item) => item && typeof item === "object" &&
+      isCents((item as Record<string, unknown>).amountCents, true) &&
+      isDate((item as Record<string, unknown>).date) &&
+      ["planned", "settled"].includes(String((item as Record<string, unknown>).status)));
+  const validProposal = proposal && typeof proposal === "object" && (
+    proposal.type === "entry"
+      ? ["income", "expense"].includes(String(proposal.kind)) &&
+        isCents(proposal.amountCents, true) && typeof proposal.category === "string" &&
+        typeof proposal.description === "string" && typeof proposal.account === "string" &&
+        isDate(proposal.date) && ["planned", "settled"].includes(String(proposal.status)) && isScope(proposal.scope)
+      : proposal.type === "transfer"
+        ? isCents(proposal.amountCents, true) && typeof proposal.fromAccount === "string" &&
+          typeof proposal.toAccount === "string" && proposal.fromAccount !== proposal.toAccount &&
+          isDate(proposal.date) && ["planned", "settled"].includes(String(proposal.status)) &&
+          isScope(proposal.scope) && typeof proposal.description === "string"
+        : proposal.type === "goal"
+          ? typeof proposal.goalId === "string" &&
+            (proposal.name === undefined || typeof proposal.name === "string") &&
+            (proposal.targetCents === undefined || isCents(proposal.targetCents)) &&
+            (proposal.currentCents === undefined || isCents(proposal.currentCents)) &&
+            (proposal.targetDate === undefined || isDate(proposal.targetDate)) &&
+            (proposal.monthlyContributionCents === undefined || isCents(proposal.monthlyContributionCents))
+          : proposal.type === "card"
+            ? typeof proposal.cardId === "string" &&
+              (proposal.limitCents === undefined || proposal.limitCents === null || isCents(proposal.limitCents)) &&
+              (proposal.usedLimitCents === undefined || proposal.usedLimitCents === null || isCents(proposal.usedLimitCents))
+            : proposal.type === "installment"
+              ? typeof proposal.name === "string" && typeof proposal.category === "string" &&
+                typeof proposal.account === "string" && isScope(proposal.scope) &&
+                isInstallments(proposal.installments)
+              : false
+  );
+  return Boolean(typeof record.proposalId === "string" &&
+    validProposal &&
+    ["pending", "confirmed", "cancelled", "undone"].includes(String(record.proposalStatus)) &&
+    (record.auditId === null || typeof record.auditId === "string") &&
+    (record.auditActor === null || typeof record.auditActor === "string") &&
+    (record.auditCreatedAt === null || typeof record.auditCreatedAt === "string") &&
+    isAuditEntry(record.auditBefore) && isAuditEntry(record.auditAfter) &&
+    (record.auditChangeSet === null || Array.isArray(record.auditChangeSet)) &&
+    (record.undoneAt === null || typeof record.undoneAt === "string"));
+}
+
+function isAssistantMessage(value: unknown): value is AssistantMessage {
+  if (!value || typeof value !== "object") return false;
+  const message = value as Record<string, unknown>;
+  if (typeof message.id !== "string" ||
+      (message.role !== "user" && message.role !== "assistant") ||
+      typeof message.content !== "string" ||
+      typeof message.createdAt !== "string" ||
+      !Array.isArray(message.proposals) || !message.proposals.every(isAssistantProposal)) return false;
+  return true;
+}
+
 export async function login(username: string, password: string): Promise<void> {
   await request("/api/login", "POST", { username, password });
+}
+
+export async function fetchAssistantMessages(): Promise<AssistantMessage[]> {
+  const result = await request("/api/assistant/messages");
+  if (!result || typeof result !== "object" || !("messages" in result) ||
+      !Array.isArray(result.messages) || !result.messages.every(isAssistantMessage)) {
+    throw new Error("O servidor retornou um histórico de chat inválido.");
+  }
+  return result.messages;
+}
+
+export async function sendAssistantMessage(message: string, localDate: string, attachmentText?: string, attachmentImages?: { mimeType: string; data: string }[]): Promise<void> {
+  await request("/api/assistant/messages", "POST", {
+    message,
+    localDate,
+    ...(attachmentText ? { attachmentText } : {}),
+    ...(attachmentImages?.length ? { attachmentImages } : {})
+  });
+}
+
+export async function editAssistantProposal(id: string, proposal: AssistantActionProposal): Promise<void> {
+  await request(`/api/assistant/proposals/${encodeURIComponent(id)}`, "PATCH", { proposal });
+}
+
+export async function confirmAssistantProposal(id: string): Promise<void> {
+  await request(`/api/assistant/proposals/${encodeURIComponent(id)}/confirm`, "POST", {});
+}
+
+export async function cancelAssistantProposal(id: string): Promise<void> {
+  await request(`/api/assistant/proposals/${encodeURIComponent(id)}/cancel`, "POST", {});
+}
+
+export async function undoAssistantAction(id: string): Promise<void> {
+  await request(`/api/assistant/audits/${encodeURIComponent(id)}/undo`, "POST", {});
 }
 
 export async function logout(): Promise<void> {

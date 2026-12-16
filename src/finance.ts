@@ -16,7 +16,29 @@ export interface Entry {
   scope: FinancialScope;
   note: string;
   recurringBillId?: string;
+  installmentPlanId?: string;
   goalAllocations?: GoalAllocation[];
+}
+
+export interface AccountTransfer {
+  id: string;
+  date: string;
+  amountCents: number;
+  fromAccount: string;
+  toAccount: string;
+  status: EntryStatus;
+  scope: FinancialScope;
+  description: string;
+}
+
+export interface InstallmentPlan {
+  id: string;
+  name: string;
+  category: string;
+  account: string;
+  scope: FinancialScope;
+  totalCents: number;
+  entryIds: string[];
 }
 
 export interface GoalAllocation {
@@ -109,6 +131,8 @@ export interface AppData {
   couple?: CouplePlan;
   recurringBills: RecurringBill[];
   reserveTargetCents: number;
+  transfers?: AccountTransfer[];
+  installmentPlans?: InstallmentPlan[];
 }
 
 export const STORAGE_KEY = "acsale.v1";
@@ -156,7 +180,9 @@ export const initialData: AppData = {
     { id: "essential-vivo", name: "VIVO", amountCents: null, category: "Outros", account: "", dueDay: null, endDate: "", essential: true, automaticDebit: false, notificationsEnabled: true, reminderDays: [7, 3, 1, 0] },
     { id: "essential-avia", name: "AVIA", amountCents: null, category: "Outros", account: "", dueDay: null, endDate: "", essential: true, automaticDebit: false, notificationsEnabled: true, reminderDays: [7, 3, 1, 0] }
   ],
-  reserveTargetCents: 137200
+  reserveTargetCents: 137200,
+  transfers: [],
+  installmentPlans: []
 };
 
 export function parseMoneyToCents(value: string): number | null {
@@ -187,12 +213,16 @@ export function calculateMonth(entries: Entry[], month: string) {
   return { settledIncome, settledExpense, plannedIncome, plannedExpense, actualNet: settledIncome - settledExpense, projectedNet: settledIncome + plannedIncome - settledExpense - plannedExpense };
 }
 
-export function calculateAccountBalance(account: Account, entries: Entry[]): number | null {
+export function calculateAccountBalance(account: Account, entries: Entry[], transfers: AccountTransfer[] = []): number | null {
   if (account.openingBalanceCents === null || !account.balanceDate) return null;
-  const movementCents = entries
+  const entryMovementCents = entries
     .filter((entry) => entry.account === account.name && entry.status === "settled" && entry.date > account.balanceDate)
     .reduce((sum, entry) => sum + (entry.kind === "income" ? entry.amountCents : -entry.amountCents), 0);
-  return account.openingBalanceCents + movementCents;
+  const transferMovementCents = transfers
+    .filter((transfer) => transfer.status === "settled" && transfer.date > account.balanceDate)
+    .reduce((sum, transfer) => sum + (transfer.toAccount === account.name ? transfer.amountCents : 0) -
+      (transfer.fromAccount === account.name ? transfer.amountCents : 0), 0);
+  return account.openingBalanceCents + entryMovementCents + transferMovementCents;
 }
 
 export function calculateThreeMonthReserveTarget(bills: RecurringBill[], asOf = new Date()): number | null {
@@ -320,6 +350,8 @@ export function isAppData(value: unknown): value is AppData {
     typeof candidate.weddingAmountConfirmed === "boolean" &&
     (candidate.couple === undefined || isCouplePlan(candidate.couple)) &&
     (candidate.recurringBills === undefined || (Array.isArray(candidate.recurringBills) && candidate.recurringBills.every(isRecurringBill))) &&
+    (candidate.transfers === undefined || (Array.isArray(candidate.transfers) && candidate.transfers.every(isAccountTransfer))) &&
+    (candidate.installmentPlans === undefined || (Array.isArray(candidate.installmentPlans) && candidate.installmentPlans.every(isInstallmentPlan))) &&
     (candidate.reserveTargetCents === undefined || (isCents(candidate.reserveTargetCents) && candidate.reserveTargetCents >= 0));
 }
 
@@ -329,7 +361,9 @@ export function normalizeAppData(value: AppData): AppData {
     ...value,
     categoryStyles: value.categoryStyles ?? {},
     recurringBills: value.recurringBills ?? structuredClone(initialData.recurringBills),
-    reserveTargetCents: value.reserveTargetCents ?? initialData.reserveTargetCents
+    reserveTargetCents: value.reserveTargetCents ?? initialData.reserveTargetCents,
+    transfers: value.transfers ?? [],
+    installmentPlans: value.installmentPlans ?? []
   };
 }
 
@@ -354,7 +388,24 @@ function isEntry(value: unknown): value is Entry {
     ["confirmed", "estimated", "pending", "historical", "simulated"].includes(String(value.confidence)) &&
     ["personal", "shared", "partner"].includes(String(value.scope)) && isText(value.note) &&
     (value.recurringBillId === undefined || isText(value.recurringBillId)) &&
+    (value.installmentPlanId === undefined || isText(value.installmentPlanId)) &&
     (value.goalAllocations === undefined || (Array.isArray(value.goalAllocations) && value.goalAllocations.every(isGoalAllocation)));
+}
+
+function isAccountTransfer(value: unknown): value is AccountTransfer {
+  if (!isRecord(value)) return false;
+  return isText(value.id) && /^\d{4}-\d{2}-\d{2}$/.test(String(value.date)) &&
+    isCents(value.amountCents) && value.amountCents > 0 &&
+    isText(value.fromAccount) && isText(value.toAccount) && value.fromAccount !== value.toAccount &&
+    (value.status === "planned" || value.status === "settled") &&
+    ["personal", "shared", "partner"].includes(String(value.scope)) && isText(value.description);
+}
+
+function isInstallmentPlan(value: unknown): value is InstallmentPlan {
+  return isRecord(value) && isText(value.id) && isText(value.name) && isText(value.category) &&
+    isText(value.account) && ["personal", "shared", "partner"].includes(String(value.scope)) &&
+    isCents(value.totalCents) && value.totalCents > 0 &&
+    Array.isArray(value.entryIds) && value.entryIds.length > 0 && value.entryIds.every(isText);
 }
 
 function isGoalAllocation(value: unknown): value is GoalAllocation {

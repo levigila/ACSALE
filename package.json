@@ -21,6 +21,7 @@
     "express-rate-limit": "^8.0.0",
     "express-session": "^1.18.2",
     "helmet": "^8.1.0",
+    "pdfjs-dist": "^4.10.38",
     "pg": "^8.16.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

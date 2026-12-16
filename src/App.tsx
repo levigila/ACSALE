@@ -19,8 +19,9 @@ import {
 import { categoryIcons } from "./finance";
 import type { Account, AppData, Card, CategoryStyle, DataConfidence, Entry, EntryStatus, FinancialGoal, FinancialNotification, FinancialScope, GoalAllocation, RecurringBill } from "./finance";
 import { changePassword, fetchDocument, fetchNotifications, fetchPushEndpoints, fetchPushPublicKey, generateFinancialInsights, login, logout, markNotificationRead, removePushSubscription, saveDocument, savePushSubscription, serverMode, ServerError } from "./serverStorage";
+import { AssistantPage } from "./assistant";
 
-type Page = "overview" | "entries" | "accounts" | "cards" | "goals" | "projection" | "couple" | "categories";
+type Page = "overview" | "entries" | "accounts" | "cards" | "goals" | "projection" | "couple" | "categories" | "assistant";
 
 const navigation: { id: Page; label: string; icon: string; group: string }[] = [
   { id: "overview", label: "Visão geral", icon: "◫", group: "VISÃO GERAL" },
@@ -30,7 +31,8 @@ const navigation: { id: Page; label: string; icon: string; group: string }[] = [
   { id: "goals", label: "Metas financeiras", icon: "◎", group: "PLANEJAMENTO" },
   { id: "projection", label: "Projeções", icon: "⌁", group: "PLANEJAMENTO" },
   { id: "couple", label: "Planejamento do casal", icon: "♡", group: "VIDA A DOIS" },
-  { id: "categories", label: "Categorias", icon: "☷", group: "SISTEMA" }
+  { id: "categories", label: "Categorias", icon: "☷", group: "SISTEMA" },
+  { id: "assistant", label: "Assistente financeiro", icon: "✦", group: "ASSISTENTE" }
 ];
 
 const confidenceLabels: Record<DataConfidence, string> = {
@@ -340,6 +342,17 @@ function App() {
     }
   };
 
+  const refreshDocument = async () => {
+    const result = await fetchDocument();
+    if (!result.data) throw new Error("O servidor não retornou os dados financeiros.");
+    dataRef.current = result.data;
+    versionRef.current = result.version;
+    setData(result.data);
+    setVersion(result.version);
+    setDirty(false);
+    setStorageError("");
+  };
+
   const pageInfo = navigation.find((item) => item.id === page)!;
   const monthEntries = useMemo(() => {
     if (!data) return [];
@@ -500,7 +513,7 @@ function App() {
         </div>
         <div className="workspace-switch"><span className="workspace-avatar">L</span><span><b>Finanças pessoais</b><small>Espaço individual</small></span><span className="chevron">⌄</span></div>
         <nav className="side-nav">
-          {["VISÃO GERAL", "MINHAS FINANÇAS", "PLANEJAMENTO", "VIDA A DOIS", "SISTEMA"].map((group) => (
+          {["VISÃO GERAL", "MINHAS FINANÇAS", "PLANEJAMENTO", "VIDA A DOIS", "SISTEMA", "ASSISTENTE"].map((group) => (
             <section className="nav-group" key={group}>
               <p>{group}</p>
               {navigation.filter((item) => item.group === group).map((item) => (
@@ -536,10 +549,10 @@ function App() {
         <div className="page-content">
           <div className="page-heading">
             <div><p className="eyebrow">{pageInfo.group}</p><h1>{pageInfo.label}</h1><p className="page-subtitle">{pageSubtitle(page)}</p></div>
-            <div className="heading-actions">
+            {page !== "assistant" && <div className="heading-actions">
               <label className="month-picker"><span>Período</span><input type="month" value={month} onChange={(event) => setMonth(event.target.value)} /></label>
               <button className="button button-primary" onClick={() => setEntryModal(emptyEntry(page === "entries" ? entryScope : "personal"))}><span className="plus">+</span> Nova movimentação</button>
-            </div>
+            </div>}
           </div>
           {page === "overview" && <Dashboard data={data} month={month} onNavigate={setPage} onAdd={() => setEntryModal(emptyEntry())} />}
           {page === "entries" && <EntriesPage entries={monthEntries} month={month} search={search} categoryStyles={data.categoryStyles} onSearch={setSearch} scope={entryScope} onScopeChange={setEntryScope} onEdit={setEntryModal} onDelete={deleteEntry} onToggle={toggleEntryStatus} onAdd={() => setEntryModal(emptyEntry(entryScope))} />}
@@ -563,6 +576,7 @@ function App() {
               recurringBills: current.recurringBills.map((bill) => bill.category === rename.from ? { ...bill, category: rename.to } : bill)
             } : {})
           }))} />}
+          {page === "assistant" && <AssistantPage enabled={serverMode} writesReady={!dirty && !saving} categories={data.categories} accounts={[...data.accounts.map((account) => account.name), ...data.cards.map((card) => card.name)]} transferAccounts={data.accounts.map((account) => account.name)} goals={data.goals} cards={data.cards} onDocumentChanged={refreshDocument} />}
         </div>
       </main>
       {entryModal && <EntryDialog entry={entryModal} categories={data.categories} recurringBills={data.recurringBills} goals={data.goals} accounts={[...data.accounts.map((account) => account.name), ...data.cards.map((card) => card.name), "A confirmar"]} onClose={() => setEntryModal(null)} onSave={saveEntry} />}
@@ -588,7 +602,8 @@ function pageSubtitle(page: Page) {
     goals: "Defina objetivos, acompanhe o progresso e ajuste seus aportes.",
     projection: "Explore cenários futuros sem confundir estimativas com valores realizados.",
     couple: "Simule o orçamento familiar e a divisão dos três potes.",
-    categories: "Organize os grupos usados nas suas movimentações."
+    categories: "Organize os grupos usados nas suas movimentações.",
+    assistant: "Converse sobre seu histórico e confirme propostas antes de salvar."
   };
   return subtitles[page];
 }
@@ -691,7 +706,7 @@ function NotificationCenter({ notifications, error, pushSubscribed, pushBusy, on
 function Dashboard({ data, month, onNavigate, onAdd }: { data: AppData; month: string; onNavigate: (page: Page) => void; onAdd: () => void }) {
   const totals = calculateMonth(data.entries, month);
   const knownBalances = data.accounts
-    .map((account) => calculateAccountBalance(account, data.entries))
+    .map((account) => calculateAccountBalance(account, data.entries, data.transfers))
     .filter((balance): balance is number => balance !== null);
   const availableBalance = knownBalances.length ? knownBalances.reduce((sum, balance) => sum + balance, 0) : null;
   const balanceDetail = data.accounts.length
@@ -842,7 +857,7 @@ function AccountsPage({ data, onAdd, onEdit, onDelete, onSaveRecurringBill, onDe
     <section className="panel">
       <div className="panel-heading section-heading"><div><h3>Suas contas</h3><p>{data.accounts.length} conta(s) cadastrada(s)</p></div><button className="button button-primary button-small" onClick={onAdd}>+ Nova conta</button></div>
       {data.accounts.length ? <div className="entity-grid">{data.accounts.map((account) => {
-        const balance = calculateAccountBalance(account, data.entries);
+        const balance = calculateAccountBalance(account, data.entries, data.transfers);
         return <article className="entity-card" key={account.id}><div className="entity-top"><span className="entity-icon">▣</span><button className="row-menu" onClick={() => onEdit(account)}>✎</button></div><b>{account.name}</b><span className="entity-subtitle">{account.institution || "Instituição não informada"} · {account.type}</span>{account.isEmergencyReserve && <span className="status-pill settled">Reserva de emergência</span>}<strong className="entity-balance">{formatMoney(balance)}</strong><span className="entity-foot">Saldo-base {account.balanceDate ? `em ${shortDate(account.balanceDate)}` : "não informado"}</span><button className="delete-link" onClick={() => onDelete(account)}>Remover conta</button></article>;
       })}</div> : <EmptyState title="Nenhuma conta cadastrada" detail="Cadastre uma conta e informe o saldo-base apenas quando tiver esse dado confirmado." action={<button className="button button-primary" onClick={onAdd}>Cadastrar primeira conta</button>} />}
     </section>
@@ -850,7 +865,7 @@ function AccountsPage({ data, onAdd, onEdit, onDelete, onSaveRecurringBill, onDe
       <div className="panel-heading section-heading"><div><h3>Reserva de emergência</h3><p>{reserve ? `Conta vinculada: ${reserve.name}` : "Selecione uma conta existente ao editar seu cadastro."}</p></div>
         <label className="field compact-field"><span>Alvo inicial</span><div className="money-input"><span>R$</span><input value={targetValue} inputMode="decimal" onChange={(event) => setTargetValue(event.target.value)} onBlur={saveTarget} aria-label="Alvo inicial da reserva" /></div></label>
       </div>
-      {reserve ? <div className="inline-notice"><span>ⓘ</span> Saldo calculado: <b>{formatMoney(calculateAccountBalance(reserve, data.entries))}</b>. Atenção abaixo de {formatMoney(data.reserveTargetCents)}; crítico abaixo de R$ 1.000,00. Meta de longo prazo (3 meses de despesas essenciais): <b>{formatMoney(longTermReserveTarget)}</b>{longTermReserveTarget === null ? " — informe os valores essenciais para calcular." : " — informativa, sem alertas até ser alcançável."}</div> : <div className="inline-notice"><span>ⓘ</span> O saldo inicial informado de R$ 280,81 em 15/12/2026 só será usado se você marcar a conta correspondente como reserva. Nenhuma conta foi escolhida automaticamente.</div>}
+      {reserve ? <div className="inline-notice"><span>ⓘ</span> Saldo calculado: <b>{formatMoney(calculateAccountBalance(reserve, data.entries, data.transfers))}</b>. Atenção abaixo de {formatMoney(data.reserveTargetCents)}; crítico abaixo de R$ 1.000,00. Meta de longo prazo (3 meses de despesas essenciais): <b>{formatMoney(longTermReserveTarget)}</b>{longTermReserveTarget === null ? " — informe os valores essenciais para calcular." : " — informativa, sem alertas até ser alcançável."}</div> : <div className="inline-notice"><span>ⓘ</span> O saldo inicial informado de R$ 280,81 em 15/12/2026 só será usado se você marcar a conta correspondente como reserva. Nenhuma conta foi escolhida automaticamente.</div>}
     </section>
     <RecurringBillsPanel bills={data.recurringBills} categories={data.categories} onSave={onSaveRecurringBill} onDelete={onDeleteRecurringBill} />
   </div>;

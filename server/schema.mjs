@@ -25,6 +25,7 @@ const entry = z.object({
   scope: z.enum(["personal", "shared", "partner"]),
   note: text,
   recurringBillId: id.optional(),
+  installmentPlanId: id.optional(),
   goalAllocations: z.array(goalAllocation).max(20).optional()
 }).strict().superRefine((value, context) => {
   if (value.goalAllocations?.length) {
@@ -89,6 +90,30 @@ const card = z.object({
   owner: text
 }).strict();
 
+const transfer = z.object({
+  id,
+  date,
+  amountCents: cents.positive(),
+  fromAccount: text.min(1),
+  toAccount: text.min(1),
+  status: z.enum(["planned", "settled"]),
+  scope: z.enum(["personal", "shared", "partner"]),
+  description: text.min(1)
+}).strict().refine((value) => value.fromAccount !== value.toAccount, {
+  path: ["toAccount"],
+  message: "Transfer source and destination must differ."
+});
+
+const installmentPlan = z.object({
+  id,
+  name: text.min(1),
+  category: text.min(1),
+  account: text.min(1),
+  scope: z.enum(["personal", "shared", "partner"]),
+  totalCents: cents.positive(),
+  entryIds: z.array(id).min(1).max(120)
+}).strict();
+
 const couple = z.object({
   incomeOne: z.string().max(64),
   incomeTwo: z.string().max(64),
@@ -112,7 +137,9 @@ export const documentSchema = z.object({
   weddingAmountConfirmed: z.boolean(),
   couple: couple.optional(),
   recurringBills: z.array(recurringBill).max(1000).optional(),
-  reserveTargetCents: cents.nonnegative().optional()
+  reserveTargetCents: cents.nonnegative().optional(),
+  transfers: z.array(transfer).max(10000).optional(),
+  installmentPlans: z.array(installmentPlan).max(1000).optional()
 }).strict().superRefine((value, context) => {
   if (value.accounts.filter((item) => item.isEmergencyReserve).length > 1) {
     context.addIssue({ code: "custom", path: ["accounts"], message: "Only one emergency reserve account is allowed." });
@@ -120,9 +147,29 @@ export const documentSchema = z.object({
   const goalIds = new Set(value.goals.map((item) => item.id));
   const reserveIds = new Set(value.accounts.filter((item) => item.isEmergencyReserve).map((item) => item.id));
   const billIds = new Set((value.recurringBills ?? []).map((item) => item.id));
+  const installmentPlanIds = new Set((value.installmentPlans ?? []).map((item) => item.id));
+  const installmentEntryIds = new Set((value.installmentPlans ?? []).flatMap((plan) => plan.entryIds));
+  const accountNames = new Set(value.accounts.map((item) => item.name));
+  const accountOrCardNames = new Set([...value.accounts, ...value.cards].map((item) => item.name));
+  for (const [index, item] of (value.transfers ?? []).entries()) {
+    if (!accountNames.has(item.fromAccount) || !accountNames.has(item.toAccount)) {
+      context.addIssue({ code: "custom", path: ["transfers", index], message: "Unknown transfer account." });
+    }
+  }
+  for (const [index, plan] of (value.installmentPlans ?? []).entries()) {
+    if (!accountOrCardNames.has(plan.account)) {
+      context.addIssue({ code: "custom", path: ["installmentPlans", index, "account"], message: "Unknown installment account." });
+    }
+    if (new Set(plan.entryIds).size !== plan.entryIds.length) {
+      context.addIssue({ code: "custom", path: ["installmentPlans", index, "entryIds"], message: "Installment entry IDs must be unique." });
+    }
+  }
   for (const [index, item] of value.entries.entries()) {
     if (item.recurringBillId && !billIds.has(item.recurringBillId)) {
       context.addIssue({ code: "custom", path: ["entries", index, "recurringBillId"], message: "Unknown recurring bill." });
+    }
+    if (item.installmentPlanId && (!installmentPlanIds.has(item.installmentPlanId) || !installmentEntryIds.has(item.id))) {
+      context.addIssue({ code: "custom", path: ["entries", index, "installmentPlanId"], message: "Unknown installment plan or entry." });
     }
     for (const [allocationIndex, allocation] of (item.goalAllocations ?? []).entries()) {
       const exists = allocation.destinationType === "goal"
@@ -130,6 +177,17 @@ export const documentSchema = z.object({
         : reserveIds.has(allocation.destinationId);
       if (!exists) {
         context.addIssue({ code: "custom", path: ["entries", index, "goalAllocations", allocationIndex], message: "Unknown allocation destination." });
+      }
+    }
+  }
+  const entriesById = new Map(value.entries.map((entry) => [entry.id, entry]));
+  for (const [planIndex, plan] of (value.installmentPlans ?? []).entries()) {
+    for (const entryId of plan.entryIds) {
+      const installmentEntry = entriesById.get(entryId);
+      if (!installmentEntry || installmentEntry.installmentPlanId !== plan.id ||
+          installmentEntry.kind !== "expense" || installmentEntry.category !== plan.category ||
+          installmentEntry.account !== plan.account || installmentEntry.scope !== plan.scope) {
+        context.addIssue({ code: "custom", path: ["installmentPlans", planIndex, "entryIds"], message: "Installment entries must match their plan." });
       }
     }
   }
@@ -153,6 +211,102 @@ export const financialInsightsSchema = z.object({
     monthsRemaining: z.number().int().min(0).max(1200).nullable(),
     requiredMonthlyCents: cents.nonnegative().nullable()
   }).strict()).max(50)
+}).strict();
+
+export const assistantMessageSchema = z.object({
+  message: z.string().trim().min(1).max(4000),
+  attachmentText: z.string().max(8000).optional(),
+  attachmentImages: z.array(z.object({
+    mimeType: z.enum(["image/jpeg", "image/png", "image/webp"]),
+    data: z.string().min(1).max(4_300_000)
+  }).strict()).max(8).optional(),
+  localDate: date
+}).strict().superRefine((value, context) => {
+  const imageSize = (value.attachmentImages ?? []).reduce((total, image) => total + image.data.length, 0);
+  if (imageSize > 4_300_000) {
+    context.addIssue({ code: "custom", path: ["attachmentImages"], message: "Image attachments exceed the request limit." });
+  }
+});
+
+export const assistantEntryProposalSchema = z.object({
+  type: z.literal("entry"),
+  kind: z.enum(["income", "expense"]),
+  amountCents: cents.positive(),
+  category: text.min(1),
+  description: text.min(1),
+  account: text.min(1),
+  date,
+  status: z.enum(["planned", "settled"]),
+  scope: z.enum(["personal", "shared", "partner"])
+}).strict();
+
+export const assistantTransferProposalSchema = z.object({
+  type: z.literal("transfer"),
+  amountCents: cents.positive(),
+  fromAccount: text.min(1),
+  toAccount: text.min(1),
+  date,
+  status: z.enum(["planned", "settled"]),
+  scope: z.enum(["personal", "shared", "partner"]),
+  description: text.min(1)
+}).strict().refine((value) => value.fromAccount !== value.toAccount, {
+  path: ["toAccount"], message: "As contas de origem e destino devem ser diferentes."
+});
+
+export const assistantGoalProposalSchema = z.object({
+  type: z.literal("goal"),
+  goalId: id,
+  name: text.min(1).optional(),
+  targetCents: cents.nonnegative().optional(),
+  currentCents: cents.nonnegative().optional(),
+  targetDate: optionalDate.optional(),
+  monthlyContributionCents: cents.nonnegative().optional()
+}).strict().refine((value) => Object.keys(value).some((key) => key !== "type" && key !== "goalId"), {
+  message: "A proposta deve alterar ao menos um campo da meta."
+});
+
+export const assistantCardProposalSchema = z.object({
+  type: z.literal("card"),
+  cardId: id,
+  limitCents: cents.nonnegative().nullable().optional(),
+  usedLimitCents: cents.nonnegative().nullable().optional()
+}).strict().refine((value) => value.limitCents !== undefined || value.usedLimitCents !== undefined, {
+  message: "A proposta deve alterar o limite ou o limite utilizado."
+});
+
+const assistantInstallment = z.object({
+  amountCents: cents.positive(),
+  date,
+  status: z.enum(["planned", "settled"])
+}).strict();
+
+export const assistantInstallmentProposalSchema = z.object({
+  type: z.literal("installment"),
+  name: text.min(1),
+  category: text.min(1),
+  account: text.min(1),
+  scope: z.enum(["personal", "shared", "partner"]),
+  installments: z.array(assistantInstallment).min(2).max(120)
+}).strict().superRefine((value, context) => {
+  for (let index = 1; index < value.installments.length; index += 1) {
+    if (value.installments[index].date <= value.installments[index - 1].date) {
+      context.addIssue({ code: "custom", path: ["installments", index, "date"], message: "Installments must be ordered by date." });
+    }
+  }
+});
+
+export const assistantProposalSchema = z.discriminatedUnion("type", [
+  assistantEntryProposalSchema,
+  assistantTransferProposalSchema,
+  assistantGoalProposalSchema,
+  assistantCardProposalSchema,
+  assistantInstallmentProposalSchema
+]);
+
+export const assistantProposalListSchema = z.array(assistantProposalSchema).max(50);
+
+export const assistantProposalEditSchema = z.object({
+  proposal: assistantProposalSchema
 }).strict();
 
 export const pushSubscriptionSchema = z.object({
