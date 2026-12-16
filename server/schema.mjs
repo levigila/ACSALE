@@ -15,6 +15,7 @@ const goalAllocation = z.object({
 const entry = z.object({
   id,
   date,
+  paymentDate: optionalDate.optional(),
   kind: z.enum(["income", "expense"]),
   amountCents: cents.positive(),
   category: text,

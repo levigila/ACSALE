@@ -34,7 +34,7 @@ function accountBalanceOn(account, entries, today) {
   if (!account || account.openingBalanceCents === null || !account.balanceDate) return null;
   return entries
     .filter((entry) => entry.account === account.name && entry.status === "settled" &&
-      entry.date > account.balanceDate && entry.date <= today)
+      (entry.paymentDate || entry.date) > account.balanceDate && (entry.paymentDate || entry.date) <= today)
     .reduce((balance, entry) => balance + (entry.kind === "income" ? entry.amountCents : -entry.amountCents), account.openingBalanceCents);
 }
 

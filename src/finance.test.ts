@@ -55,6 +55,24 @@ describe("monthly cash flow", () => {
     expect(december.actualNet).toBe(-25000);
   });
 
+  it("uses payment date for realized totals while planned items stay on their due date", () => {
+    const entries: Entry[] = [
+      { ...exampleEntries[1], date: "2027-01-18", paymentDate: "2026-12-15", status: "settled" },
+      { ...exampleEntries[0], id: "legacy-income", date: "2027-01-16", status: "settled" },
+      { ...exampleEntries[1], id: "planned-expense", date: "2027-01-18" }
+    ];
+
+    expect(calculateMonth(entries, "2026-12")).toMatchObject({
+      settledExpense: 25000,
+      plannedExpense: 0
+    });
+    expect(calculateMonth(entries, "2027-01")).toMatchObject({
+      settledIncome: 100000,
+      plannedExpense: 25000
+    });
+    expect(calculateMonth(entries, "2027-01").settledExpense).toBe(0);
+  });
+
   it("includes personal, partner, and shared movements in combined totals", () => {
     const entries = [
       { ...exampleEntries[0], scope: "personal" as const, amountCents: 10000, status: "settled" as const },
@@ -85,6 +103,24 @@ describe("account balance", () => {
     expect(calculateAccountBalance(account, entries)).toBe(125000);
     expect(calculateAccountBalance({ ...account, openingBalanceCents: null }, entries)).toBeNull();
     expect(calculateAccountBalance({ ...account, balanceDate: "" }, entries)).toBeNull();
+  });
+
+  it("uses payment date for balances and falls back to due date for legacy entries", () => {
+    const account = {
+      id: "checking",
+      name: "Conta principal",
+      institution: "Banco",
+      type: "Conta corrente",
+      openingBalanceCents: 50000,
+      balanceDate: "2026-12-14",
+      owner: "Pessoal"
+    };
+    const entries: Entry[] = [
+      { ...exampleEntries[1], date: "2027-01-18", paymentDate: "2026-12-15", account: account.name, status: "settled" },
+      { ...exampleEntries[0], id: "legacy-income", date: "2027-01-17", account: account.name, status: "settled" }
+    ];
+
+    expect(calculateAccountBalance(account, entries)).toBe(125000);
   });
 
   it("counts settled transfers between accounts without treating them as income or expense", () => {

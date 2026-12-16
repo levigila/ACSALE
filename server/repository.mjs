@@ -21,6 +21,87 @@ export function createRepository(pool) {
         );
       return result.rowCount === 1 ? result.rows[0].version : null;
     },
+    async writeAndRefreshEntryAlerts(expectedVersion, data, changedEntryIds, alerts, today) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const result = expectedVersion === 0
+          ? await client.query(
+            "INSERT INTO financial_document (id, version, data) SELECT 1, 1, $1::jsonb WHERE NOT EXISTS (SELECT 1 FROM financial_document WHERE id = 1) ON CONFLICT (id) DO NOTHING RETURNING version",
+            [JSON.stringify(data)]
+          )
+          : await client.query(
+            "UPDATE financial_document SET data = $2::jsonb, version = version + 1, updated_at = now() WHERE id = 1 AND version = $1::integer RETURNING version",
+            [expectedVersion, JSON.stringify(data)]
+          );
+        if (result.rowCount !== 1) {
+          await client.query("COMMIT");
+          return null;
+        }
+
+        const changedIds = new Set(changedEntryIds);
+        if (changedIds.size) {
+          const existing = await client.query(
+            "SELECT id, alert_key AS \"alertKey\" FROM financial_notification WHERE type = 'due'"
+          );
+          const isForChangedEntry = (alertKey) => [...changedIds].some((id) =>
+            alertKey.startsWith(`due:${id}:`) ||
+            alertKey.startsWith(`overdue:${id}:`) ||
+            alertKey === `autodebit-shortfall:${id}`
+          );
+          const desiredDueAlerts = alerts.filter((alert) =>
+            alert.type === "due" && isForChangedEntry(alert.alertKey)
+          );
+          const desiredKeys = new Set(desiredDueAlerts.map((alert) => alert.alertKey));
+          for (const notification of existing.rows) {
+            if (isForChangedEntry(notification.alertKey) && !desiredKeys.has(notification.alertKey)) {
+              await client.query("DELETE FROM financial_notification WHERE id = $1", [notification.id]);
+            }
+          }
+          for (const alert of desiredDueAlerts) {
+            await client.query(
+              `INSERT INTO financial_notification
+                (id, alert_key, type, severity, title, body, target_page)
+              VALUES ($1, $2, $3, $4, $5, $6, $7)
+              ON CONFLICT (alert_key) DO UPDATE SET
+                severity = EXCLUDED.severity, title = EXCLUDED.title, body = EXCLUDED.body,
+                target_page = EXCLUDED.target_page, created_at = now(), read_at = NULL`,
+              [randomUUID(), alert.alertKey, alert.type, alert.severity, alert.title, alert.body, alert.targetPage]
+            );
+          }
+
+          const weekStart = (() => {
+            const date = new Date(`${today}T00:00:00Z`);
+            date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+            return date.toISOString().slice(0, 10);
+          })();
+          const weeklyKey = `weekly:${weekStart}`;
+          const weeklyAlert = alerts.find((alert) => alert.alertKey === weeklyKey);
+          if (weeklyAlert) {
+            await client.query(
+              `INSERT INTO financial_notification
+                (id, alert_key, type, severity, title, body, target_page)
+              VALUES ($1, $2, $3, $4, $5, $6, $7)
+              ON CONFLICT (alert_key) DO UPDATE SET
+                severity = EXCLUDED.severity, title = EXCLUDED.title, body = EXCLUDED.body,
+                target_page = EXCLUDED.target_page, created_at = now(), read_at = NULL`,
+              [randomUUID(), weeklyAlert.alertKey, weeklyAlert.type, weeklyAlert.severity,
+                weeklyAlert.title, weeklyAlert.body, weeklyAlert.targetPage]
+            );
+          } else {
+            await client.query("DELETE FROM financial_notification WHERE alert_key = $1", [weeklyKey]);
+          }
+        }
+
+        await client.query("COMMIT");
+        return result.rows[0].version;
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
     async readPasswordHash() {
       const result = await pool.query("SELECT password_hash FROM admin_credential WHERE id = 1");
       return result.rowCount === 0 ? null : result.rows[0].password_hash;

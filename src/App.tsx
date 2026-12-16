@@ -7,6 +7,7 @@ import {
   calculateThreeMonthReserveTarget,
   formatMoney,
   getCategoryStyle,
+  getEntryActivityDate,
   getWeddingProgress,
   initialData,
   isAppData,
@@ -188,6 +189,7 @@ function App() {
           setDirty(false);
           setStorageError("");
           setToast("Dados salvos no servidor.");
+          await refreshNotifications();
           break;
         }
         snapshot = dataRef.current;
@@ -198,7 +200,7 @@ function App() {
       savingRef.current = false;
       setSaving(false);
     }
-  }, []);
+  }, [refreshNotifications]);
 
   useEffect(() => {
     if (serverMode) {
@@ -357,9 +359,9 @@ function App() {
   const monthEntries = useMemo(() => {
     if (!data) return [];
     return data.entries
-      .filter((entry) => entry.date.startsWith(month))
+      .filter((entry) => getEntryActivityDate(entry).startsWith(month))
       .filter((entry) => !search || `${entry.description} ${entry.category} ${entry.account} ${entry.note}`.toLowerCase().includes(search.toLowerCase()))
-      .sort((a, b) => a.date.localeCompare(b.date));
+      .sort((a, b) => getEntryActivityDate(a).localeCompare(getEntryActivityDate(b)));
   }, [data, month, search]);
 
   if (!data) {
@@ -434,8 +436,9 @@ function App() {
           : [entry, ...current.entries]
       };
     });
+    setMonth(getEntryActivityDate(entry).slice(0, 7));
     setEntryModal(null);
-    setToast(serverMode ? "Movimentação salva automaticamente." : "Movimentação salva.");
+    setToast(serverMode ? "Movimentação atualizada. Salvando no servidor..." : "Movimentação salva.");
   };
 
   const deleteEntry = (entry: Entry) => {
@@ -450,7 +453,9 @@ function App() {
 
   const toggleEntryStatus = (entry: Entry) => {
     updateData((current) => {
-      const changed = { ...entry, status: entry.status === "planned" ? "settled" as const : "planned" as const };
+      const changed = entry.status === "planned"
+        ? { ...entry, status: "settled" as const, paymentDate: localDateString() }
+        : { ...entry, status: "planned" as const, paymentDate: undefined };
       return {
         ...current,
         goals: applyGoalAllocationDelta(current.goals, entry, changed),
@@ -798,15 +803,18 @@ function EntriesPage({ entries, month, search, categoryStyles, onSearch, scope, 
   const incomes = scopedEntries.filter((entry) => entry.kind === "income");
   const expenses = scopedEntries.filter((entry) => entry.kind === "expense");
   const sortEntries = (items: Entry[]) => [...items].sort((a, b) => {
-    if (sortOrder === "amount-desc") return b.amountCents - a.amountCents || b.date.localeCompare(a.date);
-    if (sortOrder === "amount-asc") return a.amountCents - b.amountCents || b.date.localeCompare(a.date);
-    return sortOrder === "date-desc" ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date);
+    if (sortOrder === "amount-desc") return b.amountCents - a.amountCents || getEntryActivityDate(b).localeCompare(getEntryActivityDate(a));
+    if (sortOrder === "amount-asc") return a.amountCents - b.amountCents || getEntryActivityDate(b).localeCompare(getEntryActivityDate(a));
+    return sortOrder === "date-desc" ? getEntryActivityDate(b).localeCompare(getEntryActivityDate(a)) : getEntryActivityDate(a).localeCompare(getEntryActivityDate(b));
   });
   const renderEntryList = (items: Entry[], emptyTitle: string) => items.length ? <div className="movement-list">{sortEntries(items).map((entry) => (
     <article className="movement-row" key={entry.id}>
       <div className="movement-row-heading">
         <strong className={`movement-amount ${entry.kind === "income" ? "positive" : "negative"}`}>{entry.kind === "expense" ? "−" : "+"}{formatMoney(entry.amountCents)}</strong>
-        <time dateTime={entry.date}>{shortDate(entry.date)}</time>
+        <div className="movement-dates">
+          <span><b>Vencimento</b> <time dateTime={entry.date}>{shortDate(entry.date)}</time></span>
+          <span><b>{entry.kind === "income" ? "Recebido" : "Pago"}</b> <time dateTime={entry.status === "settled" ? entry.paymentDate || entry.date : undefined}>{entry.status === "settled" ? shortDate(entry.paymentDate || entry.date) : "—"}</time></span>
+        </div>
       </div>
       <div className="movement-row-title"><span className={`entry-type ${entry.kind}`}>{entry.kind === "income" ? "↓" : "↑"}</span><b>{entry.description}</b></div>
       <div className="movement-row-details"><span className="movement-category" style={{ color: getCategoryStyle(entry.category, categoryStyles).color }}><span aria-hidden="true">{getCategoryStyle(entry.category, categoryStyles).icon}</span>{entry.category}</span><span>{entry.account}</span></div>
@@ -1317,7 +1325,10 @@ function EntryDialog({ entry, categories, accounts, recurringBills, goals, onClo
   onClose: () => void;
   onSave: (entry: Entry) => void;
 }) {
-  const [draft, setDraft] = useState<Entry>(entry);
+  const [draft, setDraft] = useState<Entry>(() => ({
+    ...entry,
+    ...(entry.status === "settled" ? { paymentDate: entry.paymentDate || entry.date } : {})
+  }));
   const [amount, setAmount] = useState((entry.amountCents / 100).toFixed(2).replace(".", ","));
   const [allocationAmounts, setAllocationAmounts] = useState<Record<number, string>>(
     Object.fromEntries((entry.goalAllocations ?? []).map((allocation, index) => [index, (allocation.amountCents / 100).toFixed(2).replace(".", ",")]))
@@ -1363,7 +1374,8 @@ function EntryDialog({ entry, categories, accounts, recurringBills, goals, onClo
     <form className="dialog-form" onSubmit={submit}>
       <div className="segmented-control"><button type="button" className={draft.kind === "expense" ? "selected expense-selected" : ""} onClick={() => changeKind("expense")}>Despesa</button><button type="button" className={draft.kind === "income" ? "selected income-selected" : ""} onClick={() => changeKind("income")}>Receita</button></div>
       <label className="field"><span>Descrição</span><input autoFocus value={draft.description} onChange={(event) => update("description", event.target.value)} placeholder="Ex.: supermercado" required /></label>
-      <div className="form-two"><label className="field"><span>Valor</span><div className="money-input"><span>R$</span><input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="decimal" placeholder="0,00" required /></div></label><label className="field"><span>Data</span><input type="date" value={draft.date} onChange={(event) => update("date", event.target.value)} required /></label></div>
+      <div className="form-two"><label className="field"><span>Valor</span><div className="money-input"><span>R$</span><input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="decimal" placeholder="0,00" required /></div></label><label className="field"><span>Data de vencimento</span><input type="date" value={draft.date} onChange={(event) => update("date", event.target.value)} required /></label></div>
+      <label className="field"><span>Data de pagamento/recebimento <small>Quando realizado, esta data entra nos saldos e totais mensais</small></span><input type="date" value={draft.paymentDate ?? (draft.status === "settled" ? draft.date : "")} onChange={(event) => update("paymentDate", event.target.value || undefined)} /></label>
       <div className="form-two"><label className="field"><span>Categoria</span><select value={draft.category} onChange={(event) => update("category", event.target.value)}>{categories.map((category) => <option key={category}>{category}</option>)}</select></label><label className="field"><span>Conta ou cartão</span><select value={draft.account} onChange={(event) => update("account", event.target.value)}>{accounts.map((account) => <option key={account}>{account}</option>)}</select></label></div>
       {draft.kind === "expense" && recurringBills.length > 0 && <label className="field"><span>Despesa recorrente <small>Opcional</small></span><select value={draft.recurringBillId ?? ""} onChange={(event) => update("recurringBillId", event.target.value || undefined)}><option value="">Não vinculada</option>{recurringBills.map((bill) => <option key={bill.id} value={bill.id}>{bill.name}</option>)}</select></label>}
       {draft.kind === "income" && <div className="allocation-box">
@@ -1389,7 +1401,14 @@ function EntryDialog({ entry, categories, accounts, recurringBills, goals, onClo
           }}>×</button>
         </div>)}
       </div>}
-      <div className="form-two"><label className="field"><span>Status</span><select value={draft.status} onChange={(event) => update("status", event.target.value as EntryStatus)}><option value="planned">Previsto</option><option value="settled">{draft.kind === "income" ? "Recebido" : "Pago"}</option></select></label><label className="field"><span>Confiabilidade</span><select value={draft.confidence} onChange={(event) => update("confidence", event.target.value as DataConfidence)}>{Object.entries(confidenceLabels).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label></div>
+      <div className="form-two"><label className="field"><span>Status</span><select value={draft.status} onChange={(event) => {
+        const status = event.target.value as EntryStatus;
+        setDraft((current) => ({
+          ...current,
+          status,
+          ...(status === "planned" ? { paymentDate: undefined } : { paymentDate: current.paymentDate || localDateString() })
+        }));
+      }}><option value="planned">Previsto</option><option value="settled">{draft.kind === "income" ? "Recebido" : "Pago"}</option></select></label><label className="field"><span>Confiabilidade</span><select value={draft.confidence} onChange={(event) => update("confidence", event.target.value as DataConfidence)}>{Object.entries(confidenceLabels).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label></div>
       <label className="field"><span>Responsável</span><select value={draft.scope} onChange={(event) => update("scope", event.target.value as FinancialScope)}>{(["personal", "partner", "shared"] as const).map((scope) => <option key={scope} value={scope}>{scopeLabels[scope]}</option>)}</select></label>
       <label className="field"><span>Observação <small>Opcional</small></span><textarea rows={2} value={draft.note} onChange={(event) => update("note", event.target.value)} placeholder="Detalhes ou referência para este lançamento" /></label>
       {error && <p className="form-error">{error}</p>}

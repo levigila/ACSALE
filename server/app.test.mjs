@@ -41,6 +41,20 @@ async function login(agent) {
   return agent.post("/api/login").set("Origin", origin).send({ username: "test-user", password });
 }
 
+function dateOffsetFromRecifeToday(offset) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Recife",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const value = (type) => parts.find((part) => part.type === type)?.value;
+  const today = `${value("year")}-${value("month")}-${value("day")}`;
+  const date = new Date(`${today}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
+
 describe("authenticated financial storage", () => {
   it("denies unauthenticated access and rejects a different origin", async () => {
     expect((await request(app).get("/api/data")).status).toBe(401);
@@ -91,7 +105,8 @@ describe("authenticated financial storage", () => {
       status: "settled",
       confidence: "confirmed",
       scope,
-      note: ""
+      note: "",
+      ...(index === 0 ? { paymentDate: "2026-12-14" } : {})
     }));
     const first = await agent.put("/api/data").set("Origin", origin).send({ version: 0, data });
     expect(first.body).toEqual({ version: 1 });
@@ -105,8 +120,40 @@ describe("authenticated financial storage", () => {
     expect(stored.body.data.cards[0].usedLimitCents).toBe(25000);
     expect(stored.body.data.couple.incomeOne).toBe("1000,00");
     expect(stored.body.data.entries.map((entry) => entry.scope)).toEqual(["personal", "partner", "shared"]);
+    expect(stored.body.data.entries[0].paymentDate).toBe("2026-12-14");
     expect(stored.headers["cache-control"]).toContain("no-store");
     expect((await agent.put("/api/data").set("Origin", origin).send({ version: 0, data })).status).toBe(409);
+  });
+
+  it("recalculates due notifications when a movement's due date changes", async () => {
+    const agent = request.agent(app);
+    await login(agent);
+    const data = structuredClone(initialData);
+    data.entries = [{
+      id: "edited-due",
+      date: dateOffsetFromRecifeToday(3),
+      kind: "expense",
+      amountCents: 12500,
+      category: data.categories[0],
+      description: "Conta editada",
+      account: "A confirmar",
+      status: "planned",
+      confidence: "confirmed",
+      scope: "personal",
+      note: ""
+    }];
+
+    const firstSave = await agent.put("/api/data").set("Origin", origin).send({ version: 0, data });
+    expect(firstSave.status).toBe(200);
+    let notifications = (await agent.get("/api/notifications")).body.notifications;
+    expect(notifications.map((item) => item.alertKey)).toContain("due:edited-due:3");
+
+    data.entries[0].date = dateOffsetFromRecifeToday(1);
+    const secondSave = await agent.put("/api/data").set("Origin", origin).send({ version: 1, data });
+    expect(secondSave.status).toBe(200);
+    notifications = (await agent.get("/api/notifications")).body.notifications;
+    expect(notifications.map((item) => item.alertKey)).not.toContain("due:edited-due:3");
+    expect(notifications.find((item) => item.alertKey === "due:edited-due:1").body).toContain(data.entries[0].date);
   });
 
   it("generates insights from validated aggregate data without sending transaction details", async () => {

@@ -4,6 +4,7 @@ import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import bcrypt from "bcryptjs";
 import { timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import { sendNotification, setVapidDetails } from "web-push";
 import { createDailyAlerts } from "./alerts.mjs";
@@ -27,6 +28,24 @@ import {
 function isValidISODate(value) {
   return Number.isFinite(Date.parse(`${value}T00:00:00Z`)) &&
     new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+}
+
+function currentFinancialDate() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Recife",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const value = (type) => parts.find((part) => part.type === type)?.value;
+  return `${value("year")}-${value("month")}-${value("day")}`;
+}
+
+function changedEntryIds(previousData, nextData) {
+  const previousEntries = new Map((previousData?.entries ?? []).map((entry) => [entry.id, entry]));
+  const nextEntries = new Map(nextData.entries.map((entry) => [entry.id, entry]));
+  return [...new Set([...previousEntries.keys(), ...nextEntries.keys()])]
+    .filter((id) => !isDeepStrictEqual(previousEntries.get(id), nextEntries.get(id)));
 }
 
 function normalizeAssistantText(value) {
@@ -669,7 +688,16 @@ export function createApp({
     const parsed = updateSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Dados inválidos. Revise o arquivo ou os valores informados." });
     try {
-      const version = await repository.write(parsed.data.version, parsed.data.data);
+      const previous = await repository.read();
+      const today = currentFinancialDate();
+      const alerts = createDailyAlerts(parsed.data.data, today);
+      const version = await repository.writeAndRefreshEntryAlerts(
+        parsed.data.version,
+        parsed.data.data,
+        changedEntryIds(previous.data, parsed.data.data),
+        alerts,
+        today
+      );
       if (version === null) return res.status(409).json({ error: "Os dados foram alterados em outra sessão. Exporte sua cópia antes de recarregar." });
       res.json({ version });
     } catch (error) {

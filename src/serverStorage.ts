@@ -48,6 +48,7 @@ export interface AssistantEntryProposal {
   description: string;
   account: string;
   date: string;
+  paymentDate?: string;
   status: "planned" | "settled";
   scope: "personal" | "partner" | "shared";
 }

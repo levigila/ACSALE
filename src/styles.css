@@ -581,6 +581,9 @@ h1 { font-size: 32px; }
 .movement-row-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .movement-amount { font-size: 15px; }
 .movement-row-heading time { color: #768398; font-size: 12px; white-space: nowrap; }
+.movement-dates { display: grid; justify-items: end; gap: 3px; }
+.movement-dates span { display: flex; gap: 5px; color: #768398; font-size: 11px; white-space: nowrap; }
+.movement-dates b { color: #929daf; font-size: 10px; font-weight: 600; }
 .movement-row-title { display: flex; align-items: center; gap: 9px; margin-top: 9px; color: #3f4d65; }
 .movement-row-title .entry-type { flex: 0 0 auto; }
 .movement-row-title b { overflow-wrap: anywhere; font-size: 13px; }

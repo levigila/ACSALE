@@ -6,6 +6,7 @@ export type FinancialScope = "personal" | "shared" | "partner";
 export interface Entry {
   id: string;
   date: string;
+  paymentDate?: string;
   kind: EntryKind;
   amountCents: number;
   category: string;
@@ -205,7 +206,7 @@ export function formatMoney(cents: number | null): string {
 }
 
 export function calculateMonth(entries: Entry[], month: string) {
-  const selected = entries.filter((entry) => entry.date.startsWith(month));
+  const selected = entries.filter((entry) => getEntryActivityDate(entry).startsWith(month));
   const settledIncome = selected.filter((entry) => entry.kind === "income" && entry.status === "settled").reduce((sum, entry) => sum + entry.amountCents, 0);
   const settledExpense = selected.filter((entry) => entry.kind === "expense" && entry.status === "settled").reduce((sum, entry) => sum + entry.amountCents, 0);
   const plannedIncome = selected.filter((entry) => entry.kind === "income" && entry.status === "planned").reduce((sum, entry) => sum + entry.amountCents, 0);
@@ -213,10 +214,14 @@ export function calculateMonth(entries: Entry[], month: string) {
   return { settledIncome, settledExpense, plannedIncome, plannedExpense, actualNet: settledIncome - settledExpense, projectedNet: settledIncome + plannedIncome - settledExpense - plannedExpense };
 }
 
+export function getEntryActivityDate(entry: Entry): string {
+  return entry.status === "settled" ? entry.paymentDate || entry.date : entry.date;
+}
+
 export function calculateAccountBalance(account: Account, entries: Entry[], transfers: AccountTransfer[] = []): number | null {
   if (account.openingBalanceCents === null || !account.balanceDate) return null;
   const entryMovementCents = entries
-    .filter((entry) => entry.account === account.name && entry.status === "settled" && entry.date > account.balanceDate)
+    .filter((entry) => entry.account === account.name && entry.status === "settled" && getEntryActivityDate(entry) > account.balanceDate)
     .reduce((sum, entry) => sum + (entry.kind === "income" ? entry.amountCents : -entry.amountCents), 0);
   const transferMovementCents = transfers
     .filter((transfer) => transfer.status === "settled" && transfer.date > account.balanceDate)
@@ -298,7 +303,7 @@ export function detectReconciliationIssues(entries: Entry[]) {
   }
   const duplicateKeys = new Map<string, Entry[]>();
   for (const entry of entries) {
-    const key = `${entry.date}|${entry.kind}|${entry.amountCents}|${entry.description.trim().toLowerCase()}`;
+    const key = `${getEntryActivityDate(entry)}|${entry.kind}|${entry.amountCents}|${entry.description.trim().toLowerCase()}`;
     duplicateKeys.set(key, [...(duplicateKeys.get(key) ?? []), entry]);
   }
   for (const [key, duplicates] of duplicateKeys) {
@@ -382,6 +387,7 @@ function isCents(value: unknown): value is number {
 function isEntry(value: unknown): value is Entry {
   if (!isRecord(value)) return false;
   return isText(value.id) && /^\d{4}-\d{2}-\d{2}$/.test(String(value.date)) &&
+    (value.paymentDate === undefined || value.paymentDate === "" || /^\d{4}-\d{2}-\d{2}$/.test(String(value.paymentDate))) &&
     (value.kind === "income" || value.kind === "expense") && isCents(value.amountCents) && value.amountCents > 0 &&
     isText(value.category) && isText(value.description) && isText(value.account) &&
     (value.status === "planned" || value.status === "settled") &&
