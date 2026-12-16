@@ -215,7 +215,7 @@ export function calculateMonth(entries: Entry[], month: string) {
 }
 
 export function getEntryActivityDate(entry: Entry): string {
-  return entry.status === "settled" ? entry.paymentDate || entry.date : entry.date;
+  return entry.paymentDate || entry.date;
 }
 
 export function calculateAccountBalance(account: Account, entries: Entry[], transfers: AccountTransfer[] = []): number | null {

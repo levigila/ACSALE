@@ -14,7 +14,7 @@ describe("daily financial alerts", () => {
     const data = {
       ...emptyData,
       entries: [
-        { id: "due-3", kind: "expense", status: "planned", date: "2026-12-18", paymentDate: "2026-12-15", amountCents: 10000, description: "Três dias", account: "Conta" },
+        { id: "due-3", kind: "expense", status: "planned", date: "2026-12-18", paymentDate: "2026-12-21", amountCents: 10000, description: "Três dias", account: "Conta" },
         { id: "due-1", kind: "expense", status: "planned", date: "2026-12-16", amountCents: 20000, description: "Um dia", account: "Conta" },
         { id: "due-0", kind: "expense", status: "planned", date: "2026-12-15", amountCents: 30000, description: "Hoje", account: "Conta" },
         { id: "overdue", kind: "expense", status: "planned", date: "2026-12-14", amountCents: 40000, description: "Vencida", account: "Conta" },

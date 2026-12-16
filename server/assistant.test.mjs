@@ -46,6 +46,30 @@ describe("financial assistant context and validation helpers", () => {
     expect(context.accounts).toEqual([]);
   });
 
+  it("uses a planned payment date for monthly forecast without treating it as realized", () => {
+    const data = structuredClone(initialData);
+    data.entries = [{
+      id: "scheduled",
+      date: "2027-01-18",
+      paymentDate: "2026-12-20",
+      kind: "expense",
+      amountCents: 55968,
+      category: "Educação",
+      description: "Pós",
+      account: "A confirmar",
+      status: "planned",
+      confidence: "confirmed",
+      scope: "personal",
+      note: ""
+    }];
+
+    const december = buildAssistantContext(data, "Como está o mês?", "2026-12-16");
+    const january = buildAssistantContext(data, "Como está o mês?", "2027-01-16");
+    expect(december.currentMonth.expensePlannedCents).toBe(55968);
+    expect(december.currentMonth.expenseSettledCents).toBe(0);
+    expect(january.currentMonth.expensePlannedCents).toBe(0);
+  });
+
   it("includes entity identifiers and settled transfers in the assistant context", () => {
     const data = structuredClone(initialData);
     data.accounts = [

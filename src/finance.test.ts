@@ -55,22 +55,34 @@ describe("monthly cash flow", () => {
     expect(december.actualNet).toBe(-25000);
   });
 
-  it("uses payment date for realized totals while planned items stay on their due date", () => {
+  it("uses the expected payment date for planned totals and the effective date for realized totals", () => {
     const entries: Entry[] = [
       { ...exampleEntries[1], date: "2027-01-18", paymentDate: "2026-12-15", status: "settled" },
       { ...exampleEntries[0], id: "legacy-income", date: "2027-01-16", status: "settled" },
-      { ...exampleEntries[1], id: "planned-expense", date: "2027-01-18" }
+      { ...exampleEntries[1], id: "planned-expense", date: "2027-01-18", paymentDate: "2026-12-20" }
     ];
 
     expect(calculateMonth(entries, "2026-12")).toMatchObject({
       settledExpense: 25000,
-      plannedExpense: 0
+      plannedExpense: 25000
     });
     expect(calculateMonth(entries, "2027-01")).toMatchObject({
       settledIncome: 100000,
-      plannedExpense: 25000
+      plannedExpense: 0
     });
     expect(calculateMonth(entries, "2027-01").settledExpense).toBe(0);
+  });
+
+  it("keeps a future expected payment pending while including it in the scheduled month", () => {
+    const pending: Entry = {
+      ...exampleEntries[1],
+      date: "2027-01-18",
+      paymentDate: "2027-02-02"
+    };
+    expect(pending.status).toBe("planned");
+    expect(calculateMonth([pending], "2027-01").plannedExpense).toBe(0);
+    expect(calculateMonth([pending], "2027-02").plannedExpense).toBe(pending.amountCents);
+    expect(calculateMonth([pending], "2027-02").settledExpense).toBe(0);
   });
 
   it("includes personal, partner, and shared movements in combined totals", () => {

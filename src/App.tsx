@@ -455,7 +455,7 @@ function App() {
     updateData((current) => {
       const changed = entry.status === "planned"
         ? { ...entry, status: "settled" as const, paymentDate: localDateString() }
-        : { ...entry, status: "planned" as const, paymentDate: undefined };
+        : { ...entry, status: "planned" as const };
       return {
         ...current,
         goals: applyGoalAllocationDelta(current.goals, entry, changed),
@@ -719,7 +719,7 @@ function Dashboard({ data, month, onNavigate, onAdd }: { data: AppData; month: s
     : "Cadastre uma conta e informe seu saldo-base";
   const goal = data.goals.find((item) => item.id === "wedding")!;
   const wedding = getWeddingProgress(goal, data.weddingAmountConfirmed);
-  const upcoming = data.entries.filter((entry) => entry.date.startsWith(month) && entry.status === "planned").sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5);
+  const upcoming = data.entries.filter((entry) => getEntryActivityDate(entry).startsWith(month) && entry.status === "planned").sort((a, b) => getEntryActivityDate(a).localeCompare(getEntryActivityDate(b))).slice(0, 5);
   const monthlyBars = previousMonths(month, 6).map((key) => ({ month: key, ...calculateMonth(data.entries, key) }));
   const maxBar = Math.max(1, ...monthlyBars.flatMap((item) => [item.settledIncome + item.plannedIncome, item.settledExpense + item.plannedExpense]));
 
@@ -767,7 +767,7 @@ function Dashboard({ data, month, onNavigate, onAdd }: { data: AppData; month: s
 
       <section className="panel commitments-panel">
         <div className="panel-heading"><div><h3>Próximos compromissos</h3><p>{monthLabel(month)}</p></div><button className="text-button" onClick={() => onNavigate("entries")}>Ver todos <span>→</span></button></div>
-        {upcoming.length ? <div className="commitment-list">{upcoming.map((entry) => <div className="commitment-row" key={entry.id}><span className={`commitment-icon ${entry.kind === "income" ? "incoming" : ""}`}>{entry.kind === "income" ? "↓" : "↑"}</span><div className="commitment-copy"><b>{entry.description}</b><span>{shortDate(entry.date)} · {confidenceLabels[entry.confidence]}</span></div><strong className={entry.kind === "income" ? "positive" : ""}>{entry.kind === "income" ? "+" : "−"}{formatMoney(entry.amountCents)}</strong></div>)}</div> : <EmptyState title="Sem compromissos previstos" detail="Adicione seus recebimentos e pagamentos para acompanhar o mês." />}
+        {upcoming.length ? <div className="commitment-list">{upcoming.map((entry) => <div className="commitment-row" key={entry.id}><span className={`commitment-icon ${entry.kind === "income" ? "incoming" : ""}`}>{entry.kind === "income" ? "↓" : "↑"}</span><div className="commitment-copy"><b>{entry.description}</b><span>{entry.paymentDate ? `Pagamento previsto ${shortDate(entry.paymentDate)} · vence ${shortDate(entry.date)}` : shortDate(entry.date)} · {confidenceLabels[entry.confidence]}</span></div><strong className={entry.kind === "income" ? "positive" : ""}>{entry.kind === "income" ? "+" : "−"}{formatMoney(entry.amountCents)}</strong></div>)}</div> : <EmptyState title="Sem compromissos previstos" detail="Adicione seus recebimentos e pagamentos para acompanhar o mês." />}
         <div className="commitment-total"><span>Total previsto no período</span><b>{formatMoney(totals.plannedExpense)}</b></div>
       </section>
 
@@ -813,7 +813,7 @@ function EntriesPage({ entries, month, search, categoryStyles, onSearch, scope, 
         <strong className={`movement-amount ${entry.kind === "income" ? "positive" : "negative"}`}>{entry.kind === "expense" ? "−" : "+"}{formatMoney(entry.amountCents)}</strong>
         <div className="movement-dates">
           <span><b>Vencimento</b> <time dateTime={entry.date}>{shortDate(entry.date)}</time></span>
-          <span><b>{entry.kind === "income" ? "Recebido" : "Pago"}</b> <time dateTime={entry.status === "settled" ? entry.paymentDate || entry.date : undefined}>{entry.status === "settled" ? shortDate(entry.paymentDate || entry.date) : "—"}</time></span>
+          <span><b>{entry.status === "settled" ? entry.kind === "income" ? "Recebido" : "Pago" : entry.kind === "income" ? "Recebimento previsto" : "Pagamento previsto"}</b> <time dateTime={entry.paymentDate || (entry.status === "settled" ? entry.date : undefined)}>{entry.paymentDate || entry.status === "settled" ? shortDate(entry.paymentDate || entry.date) : "—"}</time></span>
         </div>
       </div>
       <div className="movement-row-title"><span className={`entry-type ${entry.kind}`}>{entry.kind === "income" ? "↓" : "↑"}</span><b>{entry.description}</b></div>
@@ -1375,7 +1375,7 @@ function EntryDialog({ entry, categories, accounts, recurringBills, goals, onClo
       <div className="segmented-control"><button type="button" className={draft.kind === "expense" ? "selected expense-selected" : ""} onClick={() => changeKind("expense")}>Despesa</button><button type="button" className={draft.kind === "income" ? "selected income-selected" : ""} onClick={() => changeKind("income")}>Receita</button></div>
       <label className="field"><span>Descrição</span><input autoFocus value={draft.description} onChange={(event) => update("description", event.target.value)} placeholder="Ex.: supermercado" required /></label>
       <div className="form-two"><label className="field"><span>Valor</span><div className="money-input"><span>R$</span><input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="decimal" placeholder="0,00" required /></div></label><label className="field"><span>Data de vencimento</span><input type="date" value={draft.date} onChange={(event) => update("date", event.target.value)} required /></label></div>
-      <label className="field"><span>Data de pagamento/recebimento <small>Quando realizado, esta data entra nos saldos e totais mensais</small></span><input type="date" value={draft.paymentDate ?? (draft.status === "settled" ? draft.date : "")} onChange={(event) => update("paymentDate", event.target.value || undefined)} /></label>
+      <label className="field"><span>{draft.status === "settled" ? "Data de pagamento/recebimento" : "Data prevista de pagamento/recebimento"} <small>{draft.status === "settled" ? "Data efetiva usada nos saldos e totais realizados." : "Opcional. A data mantém o lançamento pendente e define o mês previsto; os alertas continuam usando o vencimento."}</small></span><input type="date" value={draft.paymentDate ?? (draft.status === "settled" ? draft.date : "")} onChange={(event) => update("paymentDate", event.target.value || undefined)} /></label>
       <div className="form-two"><label className="field"><span>Categoria</span><select value={draft.category} onChange={(event) => update("category", event.target.value)}>{categories.map((category) => <option key={category}>{category}</option>)}</select></label><label className="field"><span>Conta ou cartão</span><select value={draft.account} onChange={(event) => update("account", event.target.value)}>{accounts.map((account) => <option key={account}>{account}</option>)}</select></label></div>
       {draft.kind === "expense" && recurringBills.length > 0 && <label className="field"><span>Despesa recorrente <small>Opcional</small></span><select value={draft.recurringBillId ?? ""} onChange={(event) => update("recurringBillId", event.target.value || undefined)}><option value="">Não vinculada</option>{recurringBills.map((bill) => <option key={bill.id} value={bill.id}>{bill.name}</option>)}</select></label>}
       {draft.kind === "income" && <div className="allocation-box">
@@ -1406,7 +1406,7 @@ function EntryDialog({ entry, categories, accounts, recurringBills, goals, onClo
         setDraft((current) => ({
           ...current,
           status,
-          ...(status === "planned" ? { paymentDate: undefined } : { paymentDate: current.paymentDate || localDateString() })
+          ...(status === "settled" && current.status !== "settled" ? { paymentDate: localDateString() } : {})
         }));
       }}><option value="planned">Previsto</option><option value="settled">{draft.kind === "income" ? "Recebido" : "Pago"}</option></select></label><label className="field"><span>Confiabilidade</span><select value={draft.confidence} onChange={(event) => update("confidence", event.target.value as DataConfidence)}>{Object.entries(confidenceLabels).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label></div>
       <label className="field"><span>Responsável</span><select value={draft.scope} onChange={(event) => update("scope", event.target.value as FinancialScope)}>{(["personal", "partner", "shared"] as const).map((scope) => <option key={scope} value={scope}>{scopeLabels[scope]}</option>)}</select></label>

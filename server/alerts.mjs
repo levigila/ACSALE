@@ -43,7 +43,7 @@ function projectedBalanceThrough(account, entries, today, dueDate) {
   if (balance === null) return null;
   return entries
     .filter((entry) => entry.account === account.name && entry.status === "planned" &&
-      entry.date >= today && entry.date <= dueDate)
+      (entry.paymentDate || entry.date) >= today && (entry.paymentDate || entry.date) <= dueDate)
     .reduce((current, entry) => current + (entry.kind === "income" ? entry.amountCents : -entry.amountCents), balance);
 }
 
@@ -196,7 +196,7 @@ function goalAlerts(data, today) {
       Number(goal.targetDate.slice(5, 7)) - Number(today.slice(5, 7)));
     const remaining = Math.max(0, goal.targetCents - goal.currentCents);
     const plannedAllocations = entries
-      .filter((entry) => entry.kind === "income" && entry.status === "planned" && entry.date >= today)
+      .filter((entry) => entry.kind === "income" && entry.status === "planned" && (entry.paymentDate || entry.date) >= today)
       .flatMap((entry) => entry.goalAllocations ?? [])
       .filter((allocation) => allocation.destinationType === "goal" && allocation.destinationId === goal.id)
       .reduce((sum, allocation) => sum + allocation.amountCents, 0);
