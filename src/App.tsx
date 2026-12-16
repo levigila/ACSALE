@@ -798,10 +798,12 @@ function EntriesPage({ entries, month, search, categoryStyles, onSearch, scope, 
   onEdit: (entry: Entry) => void; onDelete: (entry: Entry) => void; onToggle: (entry: Entry) => void; onAdd: () => void;
 }) {
   const [sortOrder, setSortOrder] = useState<"date-desc" | "date-asc" | "amount-desc" | "amount-asc">("date-desc");
+  const [statusFilter, setStatusFilter] = useState<"all" | EntryStatus>("all");
   const scopedEntries = entries.filter((entry) => entry.scope === scope);
   const total = calculateMonth(scopedEntries, month);
-  const incomes = scopedEntries.filter((entry) => entry.kind === "income");
-  const expenses = scopedEntries.filter((entry) => entry.kind === "expense");
+  const filteredEntries = scopedEntries.filter((entry) => statusFilter === "all" || entry.status === statusFilter);
+  const incomes = filteredEntries.filter((entry) => entry.kind === "income");
+  const expenses = filteredEntries.filter((entry) => entry.kind === "expense");
   const sortEntries = (items: Entry[]) => [...items].sort((a, b) => {
     if (sortOrder === "amount-desc") return b.amountCents - a.amountCents || getEntryActivityDate(b).localeCompare(getEntryActivityDate(a));
     if (sortOrder === "amount-asc") return a.amountCents - b.amountCents || getEntryActivityDate(b).localeCompare(getEntryActivityDate(a));
@@ -823,7 +825,7 @@ function EntriesPage({ entries, month, search, categoryStyles, onSearch, scope, 
     </article>
   ))}</div> : <EmptyState title={emptyTitle} detail="Não há lançamentos deste tipo no período selecionado." action={<button className="button button-primary" onClick={onAdd}>Adicionar lançamento</button>} />;
   return <div className="content-stack">
-    <div className="summary-strip"><span>{monthLabel(month)}</span><b>{scopedEntries.length} lançamentos de {scopeLabels[scope]}</b><span className="summary-spacer" /><span>Previsto <b className="negative">{formatMoney(total.plannedExpense)}</b></span><span>Realizado <b>{formatMoney(total.settledIncome - total.settledExpense)}</b></span></div>
+    <div className="summary-strip"><span>{monthLabel(month)}</span><b>{filteredEntries.length} lançamentos de {scopeLabels[scope]}{statusFilter !== "all" ? ` · ${statusFilter === "settled" ? "realizados" : "previstos"}` : ""}</b><span className="summary-spacer" /><span>Previsto <b className="negative">{formatMoney(total.plannedExpense)}</b></span><span>Realizado <b>{formatMoney(total.settledIncome - total.settledExpense)}</b></span></div>
     <section className="panel table-panel">
       <div className="movement-tabs" role="tablist" aria-label="Responsável pelas movimentações">
         {(["personal", "partner", "shared"] as const).map((tabScope) => {
@@ -833,9 +835,9 @@ function EntriesPage({ entries, month, search, categoryStyles, onSearch, scope, 
           </button>;
         })}
       </div>
-      <div className="table-toolbar"><div><h3>Entradas e saídas</h3><p>Valores realizados incluem apenas itens marcados como recebidos ou pagos.</p></div><div className="toolbar-actions"><label className="search-field"><span>⌕</span><input placeholder="Buscar lançamento..." value={search} onChange={(event) => onSearch(event.target.value)} /></label><label className="select-field">Ordenar<select value={sortOrder} onChange={(event) => setSortOrder(event.target.value as typeof sortOrder)}><option value="date-desc">Data: recente</option><option value="date-asc">Data: antiga</option><option value="amount-desc">Valor: maior</option><option value="amount-asc">Valor: menor</option></select></label><button className="button button-primary button-small" onClick={onAdd}>+ Adicionar</button></div></div>
+      <div className="table-toolbar"><div><h3>Entradas e saídas</h3><p>Valores realizados incluem apenas itens marcados como recebidos ou pagos.</p></div><div className="toolbar-actions"><label className="search-field"><span>⌕</span><input placeholder="Buscar lançamento..." value={search} onChange={(event) => onSearch(event.target.value)} /></label><label className="select-field">Status<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}><option value="all">Todos</option><option value="planned">Previstos / pendentes</option><option value="settled">Pagos / recebidos</option></select></label><label className="select-field">Ordenar<select value={sortOrder} onChange={(event) => setSortOrder(event.target.value as typeof sortOrder)}><option value="date-desc">Data: recente</option><option value="date-asc">Data: antiga</option><option value="amount-desc">Valor: maior</option><option value="amount-asc">Valor: menor</option></select></label><button className="button button-primary button-small" onClick={onAdd}>+ Adicionar</button></div></div>
       <div id="movement-tab-panel" role="tabpanel" aria-labelledby={`movement-tab-${scope}`}>
-        {scopedEntries.length ? <div className="movement-columns"><section className="movement-column income-column"><h4>Entradas <span>{incomes.length}</span></h4>{renderEntryList(incomes, "Nenhuma entrada")}</section><section className="movement-column expense-column"><h4>Saídas <span>{expenses.length}</span></h4>{renderEntryList(expenses, "Nenhuma saída")}</section></div> : <EmptyState title={`Nenhuma movimentação de ${scopeLabels[scope]}`} detail="Adicione um lançamento nesta aba para começar a organizar as movimentações." action={<button className="button button-primary" onClick={onAdd}>Nova movimentação</button>} />}
+        {filteredEntries.length ? <div className="movement-columns"><section className="movement-column income-column"><h4>Entradas <span>{incomes.length}</span></h4>{renderEntryList(incomes, "Nenhuma entrada")}</section><section className="movement-column expense-column"><h4>Saídas <span>{expenses.length}</span></h4>{renderEntryList(expenses, "Nenhuma saída")}</section></div> : <EmptyState title={scopedEntries.length ? "Nenhuma movimentação neste status" : `Nenhuma movimentação de ${scopeLabels[scope]}`} detail={scopedEntries.length ? "Altere o filtro de status para ver outros lançamentos." : "Adicione um lançamento nesta aba para começar a organizar as movimentações."} action={scopedEntries.length ? undefined : <button className="button button-primary" onClick={onAdd}>Nova movimentação</button>} />}
       </div>
     </section>
     <div className="inline-notice"><span>ⓘ</span> Cada aba separa lançamentos por responsável; “Juntos” reúne movimentações compartilhadas. Por enquanto, as três abas usam o mesmo acesso à conta.</div>
