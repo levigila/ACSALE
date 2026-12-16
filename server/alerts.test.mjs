@@ -29,7 +29,7 @@ describe("daily financial alerts", () => {
       "due:due-1:1",
       "due:due-0:0",
       "overdue:overdue:2026-12-15",
-      "weekly:2026-12-14"
+      "weekly:unknown:2026-12-14"
     ]));
     expect(alerts.find((alert) => alert.type === "weekly").body).toContain("R$ 1.100,00");
     expect(createDailyAlerts(data, "2026-12-16").map((alert) => alert.alertKey))
@@ -39,7 +39,7 @@ describe("daily financial alerts", () => {
   it("warns about a possible automatic-debit shortfall only when the account balance is known", () => {
     const data = {
       ...emptyData,
-      accounts: [{ id: "checking", name: "Conta", openingBalanceCents: 10000, balanceDate: "2026-12-14" }],
+      accounts: [{ id: "checking", name: "Conta", openingBalanceCents: 10000, balanceDate: "2026-12-14", owner: "Pessoal" }],
       recurringBills: [{
         id: "internet",
         name: "Internet",
@@ -118,5 +118,33 @@ describe("daily financial alerts", () => {
     expect(goalAlert.severity).toBe("critical");
     expect(goalAlert.body).toContain("R$ 4.533,40");
     expect(goalAlert.body).toContain("R$ 3.000,00/mês");
+  });
+
+  it("keeps weekly reminders and reserve alerts separated by financial scope", () => {
+    const data = {
+      ...emptyData,
+      entries: [
+        { id: "personal-due", kind: "expense", status: "planned", date: "2026-12-22", amountCents: 10000, description: "Minha conta", account: "Minha conta", scope: "personal" },
+        { id: "partner-due", kind: "expense", status: "planned", date: "2026-12-22", amountCents: 25000, description: "Conta Acsa", account: "Conta Acsa", scope: "partner" }
+      ],
+      accounts: [
+        { id: "personal-reserve", name: "Reserva pessoal", openingBalanceCents: 50000, balanceDate: "2026-12-15", isEmergencyReserve: true, scope: "personal" },
+        { id: "partner-reserve", name: "Reserva Acsa", openingBalanceCents: 70000, balanceDate: "2026-12-15", isEmergencyReserve: true, scope: "partner" }
+      ]
+    };
+    const alerts = createDailyAlerts(data, "2026-12-15");
+    const weekly = alerts.filter((alert) => alert.type === "weekly");
+    const reserves = alerts.filter((alert) => alert.type === "reserve");
+    expect(weekly.map((alert) => alert.alertKey)).toEqual([
+      "weekly:personal:2026-12-14",
+      "weekly:partner:2026-12-14"
+    ]);
+    expect(weekly[0].body).toContain("R$ 100,00");
+    expect(weekly[1].body).toContain("R$ 250,00");
+    expect(reserves).toHaveLength(2);
+    expect(reserves.map((alert) => alert.body)).toEqual(expect.arrayContaining([
+      expect.stringContaining("Minhas"),
+      expect.stringContaining("Acsa")
+    ]));
   });
 });

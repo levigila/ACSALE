@@ -50,6 +50,7 @@ export interface GoalAllocation {
 
 export interface RecurringBill {
   id: string;
+  scope?: FinancialScope;
   name: string;
   amountCents: number | null;
   category: string;
@@ -81,6 +82,7 @@ export interface CategoryStyle {
 
 export interface FinancialGoal {
   id: string;
+  scope?: FinancialScope;
   name: string;
   targetCents: number;
   currentCents: number;
@@ -91,6 +93,7 @@ export interface FinancialGoal {
 
 export interface Account {
   id: string;
+  scope?: FinancialScope;
   name: string;
   institution: string;
   type: string;
@@ -104,6 +107,7 @@ export interface Account {
 
 export interface Card {
   id: string;
+  scope?: FinancialScope;
   name: string;
   institution: string;
   limitCents: number | null;
@@ -134,6 +138,15 @@ export interface AppData {
   reserveTargetCents: number;
   transfers?: AccountTransfer[];
   installmentPlans?: InstallmentPlan[];
+}
+
+export function resolveFinancialScope(record: { scope?: FinancialScope; owner?: string }): FinancialScope | null {
+  if (record.scope === "personal" || record.scope === "partner" || record.scope === "shared") return record.scope;
+  const owner = record.owner?.trim().toLocaleLowerCase("pt-BR");
+  if (owner === "pessoal" || owner === "minhas" || owner === "meu") return "personal";
+  if (owner === "acsa" || owner === "dela") return "partner";
+  if (owner === "juntos" || owner === "compartilhado" || owner === "compartilhada") return "shared";
+  return null;
 }
 
 export const STORAGE_KEY = "acsale.v1";
@@ -422,6 +435,7 @@ function isGoalAllocation(value: unknown): value is GoalAllocation {
 function isRecurringBill(value: unknown): value is RecurringBill {
   if (!isRecord(value)) return false;
   return isText(value.id) && isText(value.name) &&
+    (value.scope === undefined || ["personal", "shared", "partner"].includes(String(value.scope))) &&
     (value.amountCents === null || (isCents(value.amountCents) && value.amountCents > 0)) &&
     isText(value.category) && isText(value.account) &&
     (value.dueDay === null || (Number.isInteger(value.dueDay) && Number(value.dueDay) >= 1 && Number(value.dueDay) <= 31)) &&
@@ -432,7 +446,8 @@ function isRecurringBill(value: unknown): value is RecurringBill {
 
 function isGoal(value: unknown): value is FinancialGoal {
   if (!isRecord(value)) return false;
-  return isText(value.id) && isText(value.name) && isCents(value.targetCents) && value.targetCents >= 0 &&
+  return isText(value.id) && (value.scope === undefined || ["personal", "shared", "partner"].includes(String(value.scope))) &&
+    isText(value.name) && isCents(value.targetCents) && value.targetCents >= 0 &&
     isCents(value.currentCents) && value.currentCents >= 0 && isText(value.targetDate) &&
     isCents(value.monthlyContributionCents) && value.monthlyContributionCents >= 0 &&
     (value.priority === "high" || value.priority === "normal");
@@ -440,7 +455,8 @@ function isGoal(value: unknown): value is FinancialGoal {
 
 function isAccount(value: unknown): value is Account {
   if (!isRecord(value)) return false;
-  return isText(value.id) && isText(value.name) && isText(value.institution) && isText(value.type) &&
+  return isText(value.id) && (value.scope === undefined || ["personal", "shared", "partner"].includes(String(value.scope))) &&
+    isText(value.name) && isText(value.institution) && isText(value.type) &&
     (value.openingBalanceCents === null || isCents(value.openingBalanceCents)) &&
     isText(value.balanceDate) && isText(value.owner) &&
     (value.isEmergencyReserve === undefined || typeof value.isEmergencyReserve === "boolean") &&
@@ -450,7 +466,8 @@ function isAccount(value: unknown): value is Account {
 
 function isCard(value: unknown): value is Card {
   if (!isRecord(value)) return false;
-  return isText(value.id) && isText(value.name) && isText(value.institution) &&
+  return isText(value.id) && (value.scope === undefined || ["personal", "shared", "partner"].includes(String(value.scope))) &&
+    isText(value.name) && isText(value.institution) &&
     (value.limitCents === null || isCents(value.limitCents)) &&
     (value.usedLimitCents === undefined || value.usedLimitCents === null || (isCents(value.usedLimitCents) && value.usedLimitCents >= 0)) &&
     (value.closingDay === null || (Number.isInteger(value.closingDay) && Number(value.closingDay) >= 1 && Number(value.closingDay) <= 31)) &&

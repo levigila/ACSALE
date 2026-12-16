@@ -5,6 +5,7 @@ const id = z.string().min(1).max(128);
 const cents = z.number().int().safe().min(-1000000000000).max(1000000000000);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const optionalDate = z.union([date, z.literal("")]);
+const financialScope = z.enum(["personal", "partner", "shared"]);
 
 const goalAllocation = z.object({
   destinationType: z.enum(["goal", "reserve"]),
@@ -45,6 +46,7 @@ const entry = z.object({
 
 const goal = z.object({
   id,
+  scope: financialScope.optional(),
   name: text,
   targetCents: cents.nonnegative(),
   currentCents: cents.nonnegative(),
@@ -55,6 +57,7 @@ const goal = z.object({
 
 const account = z.object({
   id,
+  scope: financialScope.optional(),
   name: text,
   institution: text,
   type: text,
@@ -68,6 +71,7 @@ const account = z.object({
 
 const recurringBill = z.object({
   id,
+  scope: financialScope.optional(),
   name: text,
   amountCents: cents.positive().nullable(),
   category: text,
@@ -82,6 +86,7 @@ const recurringBill = z.object({
 
 const card = z.object({
   id,
+  scope: financialScope.optional(),
   name: text,
   institution: text,
   limitCents: cents.nonnegative().nullable(),
@@ -142,9 +147,6 @@ export const documentSchema = z.object({
   transfers: z.array(transfer).max(10000).optional(),
   installmentPlans: z.array(installmentPlan).max(1000).optional()
 }).strict().superRefine((value, context) => {
-  if (value.accounts.filter((item) => item.isEmergencyReserve).length > 1) {
-    context.addIssue({ code: "custom", path: ["accounts"], message: "Only one emergency reserve account is allowed." });
-  }
   const goalIds = new Set(value.goals.map((item) => item.id));
   const reserveIds = new Set(value.accounts.filter((item) => item.isEmergencyReserve).map((item) => item.id));
   const billIds = new Set((value.recurringBills ?? []).map((item) => item.id));
@@ -216,6 +218,7 @@ export const financialInsightsSchema = z.object({
 
 export const assistantMessageSchema = z.object({
   message: z.string().trim().min(1).max(4000),
+  scope: financialScope.default("personal"),
   attachmentText: z.string().max(8000).optional(),
   attachmentImages: z.array(z.object({
     mimeType: z.enum(["image/jpeg", "image/png", "image/webp"]),

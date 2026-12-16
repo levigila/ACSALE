@@ -126,6 +126,9 @@ export function createRepository(pool) {
       );
       return result.rowCount === 1;
     },
+    async clearNotifications() {
+      await pool.query("DELETE FROM financial_notification");
+    },
     async createDailyAlertRun(runDate, alerts) {
       const client = await pool.connect();
       try {
@@ -215,6 +218,21 @@ export function createRepository(pool) {
             : link.proposal
         }))
       }));
+    },
+    async clearAssistantHistory() {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("DELETE FROM financial_chat_message_proposal");
+        await client.query("DELETE FROM financial_chat_message");
+        await client.query("DELETE FROM financial_chat_proposal WHERE audit_id IS NULL");
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
     },
     async appendAssistantTurn(userContent, assistantContent, proposals) {
       const client = await pool.connect();

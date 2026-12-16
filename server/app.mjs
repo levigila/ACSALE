@@ -20,6 +20,7 @@ import {
 import {
   assistantSystemPrompt,
   buildAssistantContext,
+  filterFinancialDataByScope,
   explicitlyMentionsDate,
   extractAmountCandidates,
   extractAssistantResponse
@@ -81,13 +82,6 @@ function identifiesCategory(category, text) {
   return (categoryAliases[normalizedCategory] ?? []).some((alias) => containsAssistantPhrase(text, alias));
 }
 
-function identifiesScope(scope, text) {
-  const normalized = normalizeAssistantText(text);
-  if (scope === "partner") return /\b(acsa|dela|parceira)\b/.test(normalized);
-  if (scope === "shared") return /\b(juntos|nosso|nossa|nossos|nossas|a gente|do casal)\b/.test(normalized);
-  return /\b(eu|meu|minha|meus|minhas|recebi|paguei|gastei|comprei|vendi|anotei|registre|registrar)\b/.test(normalized);
-}
-
 function consumesExplicitAmounts(proposals, sourceText) {
   const amounts = extractAmountCandidates(sourceText);
   if (!amounts.length && sourceText.includes("[Imagem anexada;")) return true;
@@ -114,7 +108,7 @@ function isSimulationRequest(text) {
   return /\b(vale a pena|compensa|simula(?:r|ção)?|quanto seria|qual cenário|melhor pagar|devo parcelar)\b/i.test(text);
 }
 
-function validateAssistantProposal(proposal, sourceText, today, data, accounts) {
+function validateAssistantProposal(proposal, sourceText, today, data, accounts, selectedScope) {
   const imageAttached = sourceText.includes("[Imagem anexada;");
   if (proposal.type === "entry") {
     const supportedIntent = /\b(receb[ií]|recebemos|paguei|pagamos|gastei|gastamos|comprei|compramos|vendi|vendemos|registre|registrar|anote|anotar|adiciona|adicionar|lance|lançar|caiu)\b/i.test(sourceText) ||
@@ -123,7 +117,7 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts) 
     if (!explicitlyMentionsDate(sourceText, proposal.date, today) && !imageAttached) return "Informe ou confirme a data do lançamento.";
     if (!accounts.includes(proposal.account) || (!identifiesAccount(proposal.account, accounts, sourceText) && !imageAttached)) return "Informe qual conta ou cartão cadastrado deve ser usado.";
     if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, sourceText) && !imageAttached)) return "Confirme a categoria; não vou escolher uma sem informação.";
-    if (!identifiesScope(proposal.scope, sourceText)) return "Confirme se é seu, da Acsa ou de vocês juntos.";
+    if (proposal.scope !== selectedScope) return "A proposta não corresponde à aba financeira selecionada.";
     if (/\bfatura\b|pagamento\s+(da|de)\s+(fatura|cart[aã]o)/i.test(sourceText) && proposal.kind === "expense") return "Pagamento de fatura não será uma nova despesa.";
   } else if (proposal.type === "transfer") {
     if (!/\btransfer[eê]ncia|transferir|transferi|mover|movimentar|cofrinho\b/i.test(sourceText)) return "Confirme que deseja registrar uma transferência.";
@@ -132,7 +126,7 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts) 
       return "Informe claramente as contas de origem e destino cadastradas.";
     }
     if (!explicitlyMentionsDate(sourceText, proposal.date, today) && !imageAttached) return "Informe ou confirme a data da transferência.";
-    if (!identifiesScope(proposal.scope, sourceText)) return "Confirme se a transferência é sua, da Acsa ou conjunta.";
+    if (proposal.scope !== selectedScope) return "A proposta não corresponde à aba financeira selecionada.";
   } else if (proposal.type === "goal") {
     const goal = data.goals.find((item) => item.id === proposal.goalId);
     if (!goal || !containsAssistantPhrase(sourceText, goal.name)) return "Informe qual meta cadastrada deseja alterar.";
@@ -145,7 +139,7 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts) 
     if (!/\b(parcel|vezes|entrada)\b/i.test(sourceText)) return "Confirme que deseja registrar um parcelamento.";
     if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, sourceText) && !imageAttached)) return "Confirme a categoria das parcelas.";
     if (!accounts.includes(proposal.account) || (!identifiesAccount(proposal.account, accounts, sourceText) && !imageAttached)) return "Informe qual conta ou cartão cadastrado deve ser usado nas parcelas.";
-    if (!identifiesScope(proposal.scope, sourceText)) return "Confirme se as parcelas são suas, da Acsa ou conjuntas.";
+    if (proposal.scope !== selectedScope) return "A proposta não corresponde à aba financeira selecionada.";
     if (!explicitlyMentionsDate(sourceText, proposal.installments[0].date, today) && !imageAttached) return "Informe a data da primeira parcela.";
     for (let index = 1; index < proposal.installments.length; index += 1) {
       const previous = new Date(`${proposal.installments[index - 1].date}T00:00:00Z`);
@@ -400,6 +394,14 @@ export function createApp({
       next(error);
     }
   });
+  app.delete("/api/notifications", async (_req, res, next) => {
+    try {
+      await repository.clearNotifications();
+      res.json({ cleared: true });
+    } catch (error) {
+      next(error);
+    }
+  });
   app.patch("/api/notifications/:id", async (req, res, next) => {
     if (!req.params.id || req.params.id.length > 128) return res.status(400).json({ error: "Identificador de notificação inválido." });
     try {
@@ -450,6 +452,14 @@ export function createApp({
       next(error);
     }
   });
+  app.delete("/api/assistant/messages", async (_req, res, next) => {
+    try {
+      await repository.clearAssistantHistory();
+      res.json({ cleared: true });
+    } catch (error) {
+      next(error);
+    }
+  });
   app.post("/api/assistant/messages", assistantLimiter, async (req, res, next) => {
     if (!morphApiKey) return res.status(503).json({ error: "Assistente indisponível. Configure MORPH_API_KEY nos segredos do servidor." });
     const parsed = assistantMessageSchema.safeParse(req.body);
@@ -469,7 +479,8 @@ export function createApp({
         attachmentText ? `\n[Conteúdo do anexo]\n${attachmentText}` : "",
         images.length ? "\n[Imagem anexada; conteúdo visual enviado junto para análise]" : ""
       ].join("");
-      const context = buildAssistantContext(document.data, userContent, parsed.data.localDate);
+      const scopedData = filterFinancialDataByScope(document.data, parsed.data.scope);
+      const context = buildAssistantContext(scopedData, userContent, parsed.data.localDate, parsed.data.scope);
       const history = await repository.listAssistantMessages(12);
       let response;
       try {
@@ -485,12 +496,13 @@ export function createApp({
             max_tokens: 1800,
             reasoning_effort: "none",
             messages: [
+              { role: "system", content: `A aba financeira selecionada é "${parsed.data.scope}". Use exatamente esse scope em toda proposta de entrada, saída, transferência ou parcela; a seleção da aba já confirma o responsável.` },
               { role: "system", content: assistantSystemPrompt },
               ...history.map(({ role, content }) => ({ role, content })),
               {
                 role: "user",
                 content: [
-                  { type: "text", text: JSON.stringify({ message: userContent, financialContext: context }) },
+                  { type: "text", text: JSON.stringify({ financialScope: parsed.data.scope, message: userContent, financialContext: context }) },
                   ...images.map((image) => ({
                     type: "image_url",
                     image_url: { url: `data:${image.mimeType};base64,${image.data}` }
@@ -527,12 +539,16 @@ export function createApp({
           proposal && typeof proposal === "object" && !("type" in proposal) ? { type: "entry", ...proposal } : proposal
         ));
         if (parsedProposals.success) {
-          const data = document.data;
+          const data = scopedData;
           const existingAccounts = [...data.accounts.map((account) => account.name), ...data.cards.map((card) => card.name)];
           const supportedProposals = [];
           let clarification = "";
           for (const proposal of parsedProposals.data) {
-            const reason = validateAssistantProposal(proposal, userContent, parsed.data.localDate, data, existingAccounts);
+            if (["entry", "transfer", "installment"].includes(proposal.type) && proposal.scope !== parsed.data.scope) {
+              clarification ||= "A proposta não corresponde à aba financeira selecionada. Confira o responsável e tente novamente.";
+              continue;
+            }
+            const reason = validateAssistantProposal(proposal, userContent, parsed.data.localDate, data, existingAccounts, parsed.data.scope);
             if (reason) {
               clarification ||= reason;
               continue;

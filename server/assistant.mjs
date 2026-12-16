@@ -113,7 +113,35 @@ function entryActivityDate(entry) {
   return entry.paymentDate || entry.date;
 }
 
-export function buildAssistantContext(data, query, localDate) {
+function recordScope(record) {
+  if (["personal", "partner", "shared"].includes(record?.scope)) return record.scope;
+  const owner = String(record?.owner ?? "").trim().toLocaleLowerCase("pt-BR");
+  if (["pessoal", "minhas", "meu"].includes(owner)) return "personal";
+  if (["acsa", "dela"].includes(owner)) return "partner";
+  if (["juntos", "compartilhado", "compartilhada"].includes(owner)) return "shared";
+  return null;
+}
+
+export function filterFinancialDataByScope(data, scope) {
+  if (!scope) return data;
+  const matches = (record) => recordScope(record) === scope ||
+    (scope === "shared" && recordScope(record) === null);
+  return {
+    ...data,
+    entries: data.entries.filter((entry) => entry.scope === scope),
+    goals: data.goals.filter(matches),
+    accounts: data.accounts.filter(matches),
+    cards: data.cards.filter(matches),
+    recurringBills: (data.recurringBills ?? []).filter((bill) =>
+      bill.scope ? matches(bill) : scope === "personal"
+    ),
+    transfers: (data.transfers ?? []).filter((transfer) => transfer.scope === scope),
+    installmentPlans: (data.installmentPlans ?? []).filter((plan) => plan.scope === scope)
+  };
+}
+
+export function buildAssistantContext(sourceData, query, localDate, scope = null) {
+  const data = filterFinancialDataByScope(sourceData, scope);
   const month = localDate.slice(0, 7);
   const requestedPeriod = inferRequestedMonth(query);
   const needsHistory = Boolean(requestedPeriod) || /\b(gastei|gasto|despesa|despesas|entrada|receita|receitas|hist[oó]rico|cart[aã]o|fatura|sal[aá]rio|p[oó]s-gradua[cç][aã]o|quando termina)\b/i.test(query);

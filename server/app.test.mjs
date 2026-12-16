@@ -60,6 +60,7 @@ describe("authenticated financial storage", () => {
     expect((await request(app).get("/api/data")).status).toBe(401);
     expect((await request(app).post("/api/insights").set("Origin", origin).send({})).status).toBe(401);
     expect((await request(app).get("/api/assistant/messages")).status).toBe(401);
+    expect((await request(app).delete("/api/assistant/messages").set("Origin", origin).send({})).status).toBe(401);
     expect((await request(app).post("/api/password").set("Origin", origin).send({
       currentPassword: password,
       newPassword: "new-secure-password-2026"
@@ -154,6 +155,38 @@ describe("authenticated financial storage", () => {
     notifications = (await agent.get("/api/notifications")).body.notifications;
     expect(notifications.map((item) => item.alertKey)).not.toContain("due:edited-due:3");
     expect(notifications.find((item) => item.alertKey === "due:edited-due:1").body).toContain(data.entries[0].date);
+  });
+
+  it("clears chat history and pending proposals without changing financial data", async () => {
+    const data = structuredClone(initialData);
+    data.entries.push({
+      id: "preserved-entry",
+      date: "2026-12-15",
+      kind: "income",
+      amountCents: 50000,
+      category: "Salário",
+      description: "Entrada preservada",
+      account: "A confirmar",
+      status: "settled",
+      confidence: "confirmed",
+      scope: "personal",
+      note: ""
+    });
+    expect(await repository.write(0, data)).toBe(1);
+    const [proposalId] = await repository.appendAssistantTurn(
+      "Registrar uma saída",
+      "Preparei uma proposta.",
+      [{ type: "entry", kind: "expense", amountCents: 1000 }]
+    );
+    const agent = request.agent(app);
+    await login(agent);
+
+    const cleared = await agent.delete("/api/assistant/messages").set("Origin", origin).send({});
+    expect(cleared.status).toBe(200);
+    expect(cleared.body).toEqual({ cleared: true });
+    expect((await agent.get("/api/assistant/messages")).body.messages).toEqual([]);
+    expect(await repository.getAssistantProposal(proposalId)).toBeNull();
+    expect((await repository.read()).data.entries).toEqual(data.entries);
   });
 
   it("generates insights from validated aggregate data without sending transaction details", async () => {
@@ -569,6 +602,11 @@ describe("authenticated financial storage", () => {
     const updated = await agent.patch(`/api/notifications/${created.inserted[0].id}`).set("Origin", origin).send({});
     expect(updated.status).toBe(200);
     expect((await agent.get("/api/notifications")).body.notifications[0].readAt).toBeTruthy();
+    expect((await request(app).delete("/api/notifications").set("Origin", origin).send({})).status).toBe(401);
+    const cleared = await agent.delete("/api/notifications").set("Origin", origin).send({});
+    expect(cleared.status).toBe(200);
+    expect(cleared.body).toEqual({ cleared: true });
+    expect((await agent.get("/api/notifications")).body.notifications).toEqual([]);
   });
 
   it("rejects income allocations that do not exactly match the entry total", async () => {

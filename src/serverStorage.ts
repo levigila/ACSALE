@@ -200,10 +200,18 @@ export async function fetchAssistantMessages(): Promise<AssistantMessage[]> {
   return result.messages;
 }
 
-export async function sendAssistantMessage(message: string, localDate: string, attachmentText?: string, attachmentImages?: { mimeType: string; data: string }[]): Promise<void> {
+export async function clearAssistantHistory(): Promise<void> {
+  const result = await request("/api/assistant/messages", "DELETE", {});
+  if (!result || typeof result !== "object" || !("cleared" in result) || result.cleared !== true) {
+    throw new Error("O servidor não confirmou a limpeza do histórico.");
+  }
+}
+
+export async function sendAssistantMessage(message: string, localDate: string, scope: "personal" | "partner" | "shared", attachmentText?: string, attachmentImages?: { mimeType: string; data: string }[]): Promise<void> {
   await request("/api/assistant/messages", "POST", {
     message,
     localDate,
+    scope,
     ...(attachmentText ? { attachmentText } : {}),
     ...(attachmentImages?.length ? { attachmentImages } : {})
   });
@@ -282,6 +290,10 @@ export async function fetchNotifications(): Promise<FinancialNotification[]> {
 
 export async function markNotificationRead(id: string): Promise<void> {
   await request(`/api/notifications/${encodeURIComponent(id)}`, "PATCH", {});
+}
+
+export async function clearNotifications(): Promise<void> {
+  await request("/api/notifications", "DELETE");
 }
 
 export async function fetchPushPublicKey(): Promise<string> {

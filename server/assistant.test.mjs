@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAssistantContext, extractAmountCandidates, extractAssistantResponse, inferExplicitDate } from "./assistant.mjs";
+import { buildAssistantContext, extractAmountCandidates, extractAssistantResponse, filterFinancialDataByScope, inferExplicitDate } from "./assistant.mjs";
 import { initialData } from "../src/finance";
 
 describe("financial assistant context and validation helpers", () => {
@@ -86,6 +86,36 @@ describe("financial assistant context and validation helpers", () => {
     expect(context.accounts.find((account) => account.name === "Cofrinho").balanceCents).toBe(10000);
     expect(context.cards[0]).toMatchObject({ id: "card-1", name: "Cartão", usedLimitCents: 20000 });
     expect(context.goals[0]).toHaveProperty("id", "wedding");
+  });
+
+  it("limits the assistant financial context to the selected scope", () => {
+    const data = structuredClone(initialData);
+    data.goals = [
+      { ...data.goals[0], id: "shared-goal", name: "Meta antiga" },
+      { ...data.goals[0], id: "personal-goal", scope: "personal", name: "Meta pessoal" },
+      { ...data.goals[0], id: "partner-goal", scope: "partner", name: "Meta Acsa" }
+    ];
+    data.entries = ["personal", "partner", "shared"].map((scope, index) => ({
+      id: `entry-${scope}`,
+      date: "2026-12-10",
+      kind: "income",
+      amountCents: (index + 1) * 10000,
+      category: "Salário",
+      description: scope,
+      account: "A confirmar",
+      status: "settled",
+      confidence: "confirmed",
+      scope,
+      note: ""
+    }));
+
+    const personal = buildAssistantContext(data, "Como está o mês?", "2026-12-15", "personal");
+    const shared = buildAssistantContext(data, "Como está minha meta?", "2026-12-15", "shared");
+    expect(personal.currentMonth.incomeSettledCents).toBe(10000);
+    expect(personal.goals.map((goal) => goal.name)).toEqual(["Meta pessoal"]);
+    expect(shared.currentMonth.incomeSettledCents).toBe(30000);
+    expect(shared.goals.map((goal) => goal.name)).toEqual(["Meta antiga"]);
+    expect(filterFinancialDataByScope(data, "partner").entries.map((entry) => entry.scope)).toEqual(["partner"]);
   });
 
   it("provides exact historical detail and deterministically computed bills due in seven days", () => {

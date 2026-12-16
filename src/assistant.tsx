@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { AssistantProposalCard } from "./AssistantProposalCard";
-import type { Card, FinancialGoal } from "./finance";
+import type { Card, FinancialGoal, FinancialScope } from "./finance";
 import {
+  clearAssistantHistory,
   cancelAssistantProposal,
   confirmAssistantProposal,
   editAssistantProposal,
@@ -39,6 +40,7 @@ function localDateString() {
 export function AssistantPage({
   enabled,
   writesReady,
+  scope,
   categories,
   accounts,
   transferAccounts,
@@ -48,6 +50,7 @@ export function AssistantPage({
 }: {
   enabled: boolean;
   writesReady: boolean;
+  scope: FinancialScope;
   categories: string[];
   accounts: string[];
   transferAccounts: string[];
@@ -87,7 +90,7 @@ export function AssistantPage({
     setError("");
     try {
       const message = text.trim() || "Analise o anexo e mostre os dados financeiros identificados antes de propor qualquer gravação.";
-      await sendAssistantMessage(message, localDateString(), attachmentText || undefined, attachmentImages);
+      await sendAssistantMessage(message, localDateString(), scope, attachmentText || undefined, attachmentImages);
       setDraft("");
       setAttachmentText("");
       setAttachmentImages([]);
@@ -245,6 +248,21 @@ export function AssistantPage({
   const saveEditedProposal = (id: string, proposal: AssistantActionProposal): Promise<boolean> =>
     runAction(() => editAssistantProposal(id, proposal));
 
+  const clearHistory = async () => {
+    if (!messages.length || busy) return;
+    if (!window.confirm("Limpar todo o histórico do chat? Movimentações já confirmadas e seus registros de auditoria serão preservados.")) return;
+    setBusy(true);
+    setError("");
+    try {
+      await clearAssistantHistory();
+      setMessages([]);
+    } catch (clearError) {
+      setError(clearError instanceof Error ? clearError.message : "Não foi possível limpar o histórico do chat.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!enabled) {
     return <section className="assistant-disabled panel">
       <h2>Assistente disponível na versão conectada</h2>
@@ -255,13 +273,14 @@ export function AssistantPage({
   return <section className="assistant-panel panel">
     <div className="assistant-disclosure">
       <span aria-hidden="true">ⓘ</span>
-      <p>As mensagens, o contexto financeiro e imagens enviadas são compartilhados com a Morph; PDFs e arquivos de texto são extraídos localmente. PDFs digitalizados são convertidos em imagens para análise. Respostas podem conter erros. O assistente não acessa bancos nem executa pagamentos. Um anexo só é enviado quando você enviar a mensagem.</p>
+      <p>O contexto financeiro respeita a aba selecionada ({scope === "personal" ? "Minhas" : scope === "partner" ? "Acsa" : "Juntos"}). O histórico do chat e as imagens enviadas são compartilhados com a Morph e entre quem usa este login; as abas organizam os dados, mas não são uma barreira de privacidade. PDFs e arquivos de texto são extraídos localmente. Respostas podem conter erros. O assistente não acessa bancos nem executa pagamentos. Um anexo só é enviado quando você enviar a mensagem.</p>
     </div>
     <div className="assistant-quick-actions" aria-label="Perguntas rápidas">
       <button type="button" disabled={busy} onClick={() => setDraft("Registrar uma entrada: ")}>＋ Registrar entrada</button>
       <button type="button" disabled={busy} onClick={() => setDraft("Registrar uma saída: ")}>− Registrar saída</button>
       <button type="button" disabled={busy} onClick={() => void send("Quais contas vencem nos próximos sete dias?")}>Contas da semana</button>
       <button type="button" disabled={busy} onClick={() => void send("Como está o progresso das minhas metas?")}>Como está a meta?</button>
+      <button type="button" className="assistant-clear-history" disabled={busy || messages.length === 0} onClick={() => void clearHistory()}>Limpar histórico</button>
     </div>
     <div className="assistant-messages" aria-live="polite">
       {messages.length === 0 && <div className="assistant-empty">
