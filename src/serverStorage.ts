@@ -4,16 +4,37 @@ import type { AppData, FinancialNotification } from "./finance";
 export const serverMode = import.meta.env.VITE_STORAGE_MODE === "server";
 
 async function request(path: string, method = "GET", body?: unknown): Promise<unknown> {
-  const response = await fetch(path, {
-    method,
-    credentials: "same-origin",
-    cache: "no-store",
-    ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-  });
-  const result: unknown = await response.json();
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      cache: "no-store",
+      ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    });
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    throw new ServerError("Não foi possível conectar ao servidor. Verifique sua conexão.", 0);
+  }
+  let result: unknown;
+  try {
+    result = await response.json();
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const message = response.status === 401
+      ? "Sua sessão expirou. Entre novamente."
+      : response.status === 413
+        ? "O envio excedeu o limite aceito pelo servidor."
+        : response.status === 429
+          ? "Muitas solicitações. Aguarde um pouco e tente novamente."
+          : response.status >= 500
+            ? "O servidor está temporariamente indisponível."
+            : "O servidor retornou uma resposta inesperada.";
+    throw new ServerError(`${message} (HTTP ${response.status})`, response.status);
+  }
   if (!response.ok) {
     const message = result && typeof result === "object" && "error" in result && typeof result.error === "string"
-      ? result.error : "Não foi possível acessar o servidor.";
+      ? result.error : `Não foi possível acessar o servidor. (HTTP ${response.status})`;
     throw new ServerError(message, response.status);
   }
   return result;

@@ -8,6 +8,7 @@ import {
   confirmAssistantProposal,
   editAssistantProposal,
   fetchAssistantMessages,
+  ServerError,
   sendAssistantMessage,
   undoAssistantAction
 } from "./serverStorage";
@@ -69,7 +70,7 @@ export function AssistantPage({
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState(false);
   const [error, setError] = useState("");
-  const endRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const shouldListenRef = useRef(false);
   const transcriptBaseRef = useRef("");
@@ -89,23 +90,34 @@ export function AssistantPage({
   }, [enabled, refresh]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+    const container = messagesRef.current;
+    if (container) container.scrollTop = container.scrollHeight;
   }, [messages]);
 
   const send = async (text: string) => {
     if ((!text.trim() && !attachmentName) || busy || !enabled) return;
     setBusy(true);
     setError("");
+    let sent = false;
     try {
       const message = text.trim() || "Analise o anexo e mostre os dados financeiros identificados antes de propor qualquer gravação.";
       await sendAssistantMessage(message, localDateString(), scope, attachmentText || undefined, attachmentImages);
+      sent = true;
       setDraft("");
       setAttachmentText("");
       setAttachmentImages([]);
       setAttachmentName("");
       await refresh();
     } catch (sendError) {
-      setError(sendError instanceof Error ? sendError.message : "Não foi possível enviar a mensagem.");
+      const message = sendError instanceof Error ? sendError.message : "Não foi possível concluir a solicitação.";
+      if (sent) {
+        setError(`A mensagem foi enviada, mas não foi possível atualizar o histórico. ${message}`);
+      } else if (sendError instanceof ServerError &&
+          (sendError.status === 0 || sendError.status === 408 || sendError.status >= 500 || (sendError.status >= 200 && sendError.status < 300))) {
+        setError(`${message} Não foi possível confirmar o envio. Confira o histórico antes de reenviar para evitar mensagens duplicadas.`);
+      } else {
+        setError(message);
+      }
     } finally {
       setBusy(false);
     }
@@ -360,7 +372,7 @@ export function AssistantPage({
       <button type="button" disabled={busy || listening} onClick={() => void send("Como está o progresso das minhas metas?")}>Como está a meta?</button>
       <button type="button" className="assistant-clear-history" disabled={busy || messages.length === 0} onClick={() => void clearHistory()}>Limpar histórico</button>
     </div>
-    <div className="assistant-messages" aria-live="polite">
+    <div ref={messagesRef} className="assistant-messages" aria-live="polite">
       {messages.length === 0 && <div className="assistant-empty">
         <span className="assistant-mark">✦</span>
         <h2>Seu assistente financeiro</h2>
@@ -386,12 +398,23 @@ export function AssistantPage({
           onInvalid={setError}
         />)}
       </article>)}
-      <div ref={endRef} />
     </div>
-    {error && <p className="assistant-error" role="alert">{error}</p>}
+    {error && <div className="assistant-error" role="alert">
+      {error}{" "}
+      <button type="button" className="text-button" disabled={busy} onClick={() => {
+        void refresh().catch((loadError: unknown) => {
+          setError(loadError instanceof Error ? loadError.message : "Não foi possível carregar o histórico.");
+        });
+      }}>Atualizar histórico</button>
+    </div>}
     {attachmentName && <div className="assistant-attachment"><span>📎 {attachmentName} — {attachmentImages.length ? `${attachmentImages.length} imagem(ns) pronta(s) para análise pela Morph` : "conteúdo extraído localmente"}; aguardando envio.</span><button type="button" onClick={() => { setAttachmentName(""); setAttachmentText(""); setAttachmentImages([]); }}>Remover</button></div>}
     <form className="assistant-composer" onSubmit={handleSubmit}>
-      <textarea value={draft} maxLength={4000} onChange={(event) => setDraft(event.target.value)} placeholder={listening ? "Transcrição em andamento... fale ou toque em Parar quando terminar." : "Escreva sua pergunta ou o que deseja registrar..."} aria-label="Mensagem para o assistente" disabled={busy} readOnly={listening} />
+      <textarea value={draft} maxLength={4000} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+        if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          if (!event.repeat) event.currentTarget.form?.requestSubmit();
+        }
+      }} placeholder={listening ? "Transcrição em andamento... fale ou toque em Parar quando terminar." : "Escreva sua pergunta ou o que deseja registrar..."} aria-label="Mensagem para o assistente" disabled={busy} readOnly={listening} />
       <div className="assistant-composer-actions">
         <label className="assistant-tool-button">＋ Anexar arquivo<input type="file" accept=".txt,.csv,.json,.pdf,image/jpeg,image/png,image/webp,application/pdf,text/plain,text/csv,application/json" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void loadAttachment(file); }} /></label>
         {listening
@@ -400,7 +423,7 @@ export function AssistantPage({
         <span className="assistant-composer-spacer" />
         <button type="submit" className="button button-primary" disabled={busy || (!draft.trim() && !attachmentName)}>{busy ? "Aguarde..." : "Enviar"}</button>
       </div>
-      <small>{listening ? "Transcrição contínua ativa; o texto aparece enquanto você fala. Toque em Parar de ouvir e depois em Enviar quando terminar." : "A transcrição é contínua até você parar. Revise o texto; só será enviado quando você pressionar Enviar."}</small>
+      <small>{listening ? "Transcrição contínua ativa; o texto aparece enquanto você fala. Toque em Parar de ouvir e depois em Enviar quando terminar." : "Enter envia a mensagem; Shift+Enter insere uma nova linha. A transcrição continua até você parar."}</small>
     </form>
   </section>;
 }
