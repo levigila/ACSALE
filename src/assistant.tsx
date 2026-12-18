@@ -68,9 +68,11 @@ export function AssistantPage({
   const [attachmentImages, setAttachmentImages] = useState<{ mimeType: string; data: string }[]>([]);
   const [attachmentName, setAttachmentName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pendingMessage, setPendingMessage] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const [error, setError] = useState("");
   const messagesRef = useRef<HTMLDivElement>(null);
+  const refreshSequenceRef = useRef(0);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const shouldListenRef = useRef(false);
   const transcriptBaseRef = useRef("");
@@ -78,8 +80,15 @@ export function AssistantPage({
   const interimTranscriptRef = useRef("");
 
   const refresh = useCallback(async () => {
-    setMessages(await fetchAssistantMessages());
-    setError("");
+    const sequence = ++refreshSequenceRef.current;
+    try {
+      const history = await fetchAssistantMessages();
+      if (sequence !== refreshSequenceRef.current) return;
+      setMessages(history);
+      setError("");
+    } catch (error) {
+      if (sequence === refreshSequenceRef.current) throw error;
+    }
   }, []);
 
   useEffect(() => {
@@ -92,15 +101,17 @@ export function AssistantPage({
   useEffect(() => {
     const container = messagesRef.current;
     if (container) container.scrollTop = container.scrollHeight;
-  }, [messages]);
+  }, [messages, pendingMessage]);
 
   const send = async (text: string) => {
     if ((!text.trim() && !attachmentName) || busy || !enabled) return;
+    refreshSequenceRef.current += 1;
     setBusy(true);
     setError("");
+    const message = text.trim() || "Analise o anexo e mostre os dados financeiros identificados antes de propor qualquer gravação.";
+    setPendingMessage(message);
     let sent = false;
     try {
-      const message = text.trim() || "Analise o anexo e mostre os dados financeiros identificados antes de propor qualquer gravação.";
       await sendAssistantMessage(message, localDateString(), scope, attachmentText || undefined, attachmentImages);
       sent = true;
       setDraft("");
@@ -119,6 +130,7 @@ export function AssistantPage({
         setError(message);
       }
     } finally {
+      setPendingMessage(null);
       setBusy(false);
     }
   };
@@ -341,6 +353,7 @@ export function AssistantPage({
   const clearHistory = async () => {
     if (!messages.length || busy) return;
     if (!window.confirm("Limpar todo o histórico do chat? Movimentações já confirmadas e seus registros de auditoria serão preservados.")) return;
+    refreshSequenceRef.current += 1;
     setBusy(true);
     setError("");
     try {
@@ -373,7 +386,7 @@ export function AssistantPage({
       <button type="button" className="assistant-clear-history" disabled={busy || messages.length === 0} onClick={() => void clearHistory()}>Limpar histórico</button>
     </div>
     <div ref={messagesRef} className="assistant-messages" aria-live="polite">
-      {messages.length === 0 && <div className="assistant-empty">
+      {messages.length === 0 && !pendingMessage && <div className="assistant-empty">
         <span className="assistant-mark">✦</span>
         <h2>Seu assistente financeiro</h2>
         <p>Pergunte sobre saldos, metas, vencimentos ou histórico. Para registrar algo, a proposta aparece para sua confirmação antes de salvar.</p>
@@ -398,6 +411,13 @@ export function AssistantPage({
           onInvalid={setError}
         />)}
       </article>)}
+      {pendingMessage && <>
+        <article className="assistant-message assistant-user-message">
+          <div className="assistant-message-label">Você</div>
+          <p>{pendingMessage}</p>
+        </article>
+        <div className="assistant-message assistant-reply-message" role="status">Aguardando resposta do assistente...</div>
+      </>}
     </div>
     {error && <div className="assistant-error" role="alert">
       {error}{" "}

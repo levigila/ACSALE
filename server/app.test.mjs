@@ -12,6 +12,7 @@ const origin = "http://localhost:3000";
 const password = "test-password-not-real";
 let app;
 let repository;
+let pool;
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -20,7 +21,7 @@ afterEach(() => {
 beforeEach(async () => {
   const db = newDb();
   const adapter = db.adapters.createPg();
-  const pool = new adapter.Pool();
+  pool = new adapter.Pool();
   await initializeDatabase(pool);
   repository = createRepository(pool);
   app = createApp({
@@ -56,6 +57,16 @@ function dateOffsetFromRecifeToday(offset) {
 }
 
 describe("authenticated financial storage", () => {
+  it("orders a chat turn consistently even when both messages have the same timestamp", async () => {
+    await repository.appendAssistantTurn("Pergunta", "Resposta", []);
+    await pool.query("UPDATE financial_chat_message SET created_at = $1", ["2026-12-18T12:00:00Z"]);
+    const messages = await repository.listAssistantMessages();
+    expect(messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+    expect(messages.map((message) => message.content)).toEqual(["Pergunta", "Resposta"]);
+    const latest = await repository.listAssistantMessages(1);
+    expect(latest[0].content).toBe("Resposta");
+  });
+
   it("denies unauthenticated access and rejects a different origin", async () => {
     expect((await request(app).get("/api/data")).status).toBe(401);
     expect((await request(app).post("/api/insights").set("Origin", origin).send({})).status).toBe(401);
@@ -810,6 +821,78 @@ describe("authenticated financial storage", () => {
     expect((await repository.read()).data.entries[0]).toMatchObject({
       date: "", paymentDate: "2026-12-15", amountCents: 10000, status: "settled"
     });
+  });
+
+  it.each(["pending", "confirmed", "cancelled", "undone"])("sends the actual %s proposal status to the assistant", async (status) => {
+    const data = structuredClone(initialData);
+    data.accounts.push({ id: "bank", name: "Conta teste", institution: "", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" });
+    await repository.write(0, data);
+    const proposal = { type: "entry", kind: "expense", amountCents: 2000, category: "Alimentação", description: "Hambúrguer", account: "Conta teste", date: "", status: "settled", scope: "personal" };
+    const [id] = await repository.appendAssistantTurn("Registre o hambúrguer.", "Confira a proposta.", [proposal]);
+    const agent = request.agent(app);
+    await login(agent);
+    if (status === "cancelled") {
+      expect((await agent.post(`/api/assistant/proposals/${id}/cancel`).set("Origin", origin).send({})).status).toBe(200);
+    } else if (status === "confirmed" || status === "undone") {
+      const confirmed = await agent.post(`/api/assistant/proposals/${id}/confirm`).set("Origin", origin).send({});
+      expect(confirmed.status).toBe(200);
+      if (status === "undone") expect((await agent.post(`/api/assistant/audits/${confirmed.body.auditId}/undo`).set("Origin", origin).send({})).status).toBe(200);
+    }
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ reply: "Vou verificar.", proposals: [] }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Qual é a situação da proposta?", localDate: "2026-12-18", scope: "personal"
+    });
+    expect(sent.status).toBe(200);
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    const payload = JSON.parse(body.messages.at(-1).content[0].text);
+    expect(payload.recentProposalStates).toEqual([{ messageId: expect.any(String), status, proposal }]);
+  });
+
+  it("does not create another proposal or ask to register when thanked", async () => {
+    const data = structuredClone(initialData);
+    await repository.write(0, data);
+    const proposal = { type: "entry", kind: "expense", amountCents: 2000, category: "Alimentação", description: "Hambúrguer", account: "99Pay", date: "", status: "settled", scope: "personal" };
+    await repository.appendAssistantTurn("Registre o hambúrguer.", "Confira a proposta.", [proposal]);
+    await repository.appendAssistantTurn("adicione na categoria alimentação", "Diga se deseja registrar esse lançamento.", []);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ reply: "Preparei uma proposta.", proposals: [proposal] }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const result = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "obrigado viu", localDate: "2026-12-18", scope: "personal"
+    });
+    expect(result.body.proposalIds).toEqual([]);
+    expect((await agent.get("/api/assistant/messages")).body.messages.at(-1).content).toBe("Por nada!");
+  });
+
+  it("does not recreate an identical confirmed proposal without a new-record request", async () => {
+    const data = structuredClone(initialData);
+    data.accounts.push({ id: "bank", name: "99Pay", institution: "", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" });
+    await repository.write(0, data);
+    const proposal = { type: "entry", kind: "expense", amountCents: 2000, category: "Alimentação", description: "Hambúrguer", account: "99Pay", date: "", status: "settled", scope: "personal" };
+    const [id] = await repository.appendAssistantTurn("Registre o hambúrguer.", "Confira a proposta.", [proposal]);
+    const agent = request.agent(app);
+    await login(agent);
+    expect((await agent.post(`/api/assistant/proposals/${id}/confirm`).set("Origin", origin).send({})).status).toBe(200);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ reply: "Preparei a proposta.", proposals: [proposal] }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "adicione na categoria alimentação", localDate: "2026-12-18", scope: "personal"
+    });
+    expect(sent.body.proposalIds).toEqual([]);
+    expect((await agent.get("/api/assistant/messages")).body.messages.at(-1).content).toContain("já foi confirmada");
+    expect((await repository.read()).data.entries).toHaveLength(1);
+    const newRequest = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Registre outro hambúrguer de R$ 20,00 na 99Pay, categoria alimentação.",
+      localDate: "2026-12-18", scope: "personal"
+    });
+    expect(newRequest.body.proposalIds).toHaveLength(1);
+    expect((await repository.read()).data.entries).toHaveLength(1);
   });
 
   it("uses details from the active clarification exchange to prepare a transaction proposal", async () => {

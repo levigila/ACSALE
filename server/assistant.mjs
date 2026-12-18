@@ -144,7 +144,7 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
   const data = filterFinancialDataByScope(sourceData, scope);
   const month = localDate.slice(0, 7);
   const requestedPeriod = inferRequestedMonth(query);
-  const needsHistory = Boolean(requestedPeriod) || /\b(gastei|gasto|despesa|despesas|entrada|receita|receitas|hist[oó]rico|cart[aã]o|fatura|sal[aá]rio|p[oó]s-gradua[cç][aã]o|quando termina|editar|edite|alterar|altere|corrigir|corrija|atualizar|atualize|mudar|mude|trocar|troque|excluir|exclua|apagar|apague|remover|remova|deletar|delete|movimenta[cç][aã]o|lan[cç]amento)\b/i.test(query);
+  const needsHistory = Boolean(requestedPeriod) || /\b(gastei|gasto|despesa|despesas|entrada|receita|receitas|hist[oó]rico|cart[aã]o|fatura|sal[aá]rio|p[oó]s-gradua[cç][aã]o|quando termina|editar|edite|alterar|altere|corrigir|corrija|atualizar|atualize|mudar|mude|trocar|troque|excluir|exclua|apagar|apague|remover|remova|deletar|delete|registrad[oa]|confirmad[oa]|movimenta[cç][aã]o|lan[cç]amento)\b/i.test(query);
   const monthEntries = data.entries.filter((entry) => entryActivityDate(entry).startsWith(month));
   const currentMonth = {
     incomeSettledCents: sumEntries(monthEntries, "income", "settled"),

@@ -186,9 +186,9 @@ export function createRepository(pool) {
       const result = await pool.query(
         `SELECT m.id, m.role, m.content, m.created_at AS "createdAt"
         FROM (
-          SELECT * FROM financial_chat_message ORDER BY created_at DESC LIMIT $1
+          SELECT * FROM financial_chat_message ORDER BY created_at DESC, role ASC, id DESC LIMIT $1
         ) m
-        ORDER BY m.created_at ASC`,
+        ORDER BY m.created_at ASC, m.role DESC, m.id ASC`,
         [limit]
       );
       if (!result.rows.length) return [];
