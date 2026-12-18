@@ -278,7 +278,7 @@ describe("authenticated financial storage", () => {
     expect(url).toBe("https://api.morphllm.com/v1/chat/completions");
     expect(options.headers.Authorization).toMatch(/^Bearer /);
     const prompt = JSON.parse(options.body);
-    expect(prompt.model).toBe("morph-glm53flash");
+    expect(prompt.model).toBe("morph-dsv41flash-1214");
     expect(prompt.reasoning_effort).toBe("none");
     expect(prompt.messages[1].content).toContain('"settledIncomeCents":150000');
     expect(prompt.messages[1].content).not.toContain("description");
@@ -370,6 +370,446 @@ describe("authenticated financial storage", () => {
     expect(updatedHistory[1].proposals[0].auditActor).toBe("test-user");
     expect(updatedHistory[1].proposals[0].auditAfter.amountCents).toBe(55968);
     expect(updatedHistory[1].proposals[0].undoneAt).toBeTruthy();
+  });
+
+    it("previews, confirms and undoes a movement edit while refreshing due alerts", async () => {
+      const data = structuredClone(initialData);
+      const oldDate = dateOffsetFromRecifeToday(3);
+      const newDate = dateOffsetFromRecifeToday(1);
+      data.entries = [{
+        id: "edit-entry", date: oldDate, kind: "expense", amountCents: 12500,
+        category: data.categories[0], description: "Conta editada", account: "A confirmar",
+        status: "planned", confidence: "confirmed", scope: "personal", note: ""
+      }];
+      const agent = request.agent(app);
+      await login(agent);
+      expect((await agent.put("/api/data").set("Origin", origin).send({ version: 0, data })).status).toBe(200);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Preparei a edição.",
+          proposals: [{ type: "entry_update", entryId: "edit-entry", changes: { date: newDate } }]
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } })));
+      const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+        message: `Altere o vencimento de Conta editada para ${newDate}.`,
+        localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+      });
+      expect(sent.status).toBe(200);
+      expect(sent.body.proposalIds).toHaveLength(1);
+      const history = (await agent.get("/api/assistant/messages")).body.messages;
+      expect(history[1].proposals[0].proposal).toMatchObject({
+        before: { date: oldDate, description: "Conta editada" },
+        changes: { date: newDate }, documentVersion: 1
+      });
+      expect((await repository.read()).data.entries[0].date).toBe(oldDate);
+      const confirmed = await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+      expect(confirmed.status).toBe(200);
+      expect((await repository.read()).data.entries[0].date).toBe(newDate);
+      let keys = (await agent.get("/api/notifications")).body.notifications.map((item) => item.alertKey);
+      expect(keys).toContain("due:edit-entry:1");
+      expect(keys).not.toContain("due:edit-entry:3");
+      const undone = await agent.post(`/api/assistant/audits/${confirmed.body.auditId}/undo`).set("Origin", origin).send({});
+      expect(undone.status).toBe(200);
+      expect((await repository.read()).data.entries[0].date).toBe(oldDate);
+      keys = (await agent.get("/api/notifications")).body.notifications.map((item) => item.alertKey);
+      expect(keys).toContain("due:edit-entry:3");
+      expect(keys).not.toContain("due:edit-entry:1");
+    });
+
+    it("rejects a stale movement edit without changing the document", async () => {
+      const data = structuredClone(initialData);
+      data.entries = [{
+        id: "stale-entry", date: "", kind: "expense", amountCents: 12500,
+        category: data.categories[0], description: "Compra antiga", account: "A confirmar",
+        status: "planned", confidence: "pending", scope: "personal", note: ""
+      }];
+        await repository.write(0, data);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Preparei a edição.",
+          proposals: [{ type: "entry_update", entryId: "stale-entry", changes: { amountCents: 20000 } }]
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } })));
+      const agent = request.agent(app);
+      await login(agent);
+      const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+        message: "Altere o valor de Compra antiga para R$ 200,00.",
+        localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+      });
+      expect(sent.body.proposalIds).toHaveLength(1);
+      data.entries[0].note = "Alterado em outra sessão";
+      await repository.write(1, data);
+      const confirmed = await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+      expect(confirmed.status).toBe(409);
+      expect((await repository.read()).data.entries[0]).toMatchObject({ amountCents: 12500, note: "Alterado em outra sessão" });
+    });
+
+    it("does not propose editing movements from another scope", async () => {
+      const data = structuredClone(initialData);
+      data.entries = [{
+        id: "private-entry", date: "", kind: "expense", amountCents: 12500,
+        category: data.categories[0], description: "Compra privada", account: "A confirmar",
+        status: "planned", confidence: "pending", scope: "partner", note: ""
+      }];
+      await repository.write(0, data);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Preparei a edição.",
+          proposals: [{ type: "entry_update", entryId: "private-entry", changes: { amountCents: 20000 } }]
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } })));
+      const agent = request.agent(app);
+      await login(agent);
+      const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+        message: "Altere o valor de Compra privada para R$ 200,00.",
+        localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+      });
+      expect(sent.body.proposalIds).toEqual([]);
+      expect((await repository.read()).data.entries[0].amountCents).toBe(12500);
+    });
+
+  it("refuses a chat edit for an entry with a goal allocation", async () => {
+    const data = structuredClone(initialData);
+    data.entries = [{
+      id: "allocated-entry", date: "", kind: "income", amountCents: 12500,
+      category: data.categories[0], description: "Entrada destinada", account: "A confirmar",
+      status: "settled", confidence: "confirmed", scope: "personal", note: "",
+      goalAllocations: [{ destinationType: "goal", destinationId: "wedding", amountCents: 12500 }]
+    }];
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Preparei a edição.",
+        proposals: [{ type: "entry_update", entryId: "allocated-entry", changes: { amountCents: 20000 } }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Altere o valor de Entrada destinada para R$ 200,00.",
+      localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+    });
+    expect(sent.body.proposalIds).toEqual([]);
+    expect((await agent.get("/api/assistant/messages")).body.messages[1].content).toContain("metas");
+    expect((await repository.read()).data.entries[0].amountCents).toBe(12500);
+  });
+
+  it("does not mark a future payment as settled through a chat edit", async () => {
+    const data = structuredClone(initialData);
+    data.entries = [{
+      id: "future-payment", date: "", kind: "expense", amountCents: 12500,
+      category: data.categories[0], description: "Conta futura", account: "A confirmar",
+      status: "settled", confidence: "confirmed", scope: "personal", note: ""
+    }];
+    await repository.write(0, data);
+    const future = dateOffsetFromRecifeToday(2);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Preparei a edição.",
+        proposals: [{ type: "entry_update", entryId: "future-payment", changes: { paymentDate: future } }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: `Altere o pagamento de Conta futura para ${future}.`,
+      localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+    });
+    expect(sent.body.proposalIds).toEqual([]);
+    expect((await agent.get("/api/assistant/messages")).body.messages[1].content).toContain("pendente");
+  });
+
+  it("confirms and undoes an allocated-income edit with an explicit replacement split", async () => {
+    const data = structuredClone(initialData);
+    data.goals.push({ id: "trip", scope: "personal", name: "Viagem", targetCents: 50000, currentCents: 10000, targetDate: "", monthlyContributionCents: 0, priority: "normal" });
+    data.entries = [{
+      id: "allocated-income", date: "", kind: "income", amountCents: 10000,
+      category: "Salário", description: "Entrada destinada", account: "A confirmar",
+      status: "settled", confidence: "confirmed", scope: "personal", note: "",
+      goalAllocations: [{ destinationType: "goal", destinationId: "trip", amountCents: 10000 }]
+    }];
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Preparei a edição.", proposals: [{
+          type: "entry_update", entryId: "allocated-income", changes: {
+            amountCents: 15000, goalAllocations: [{ destinationType: "goal", destinationId: "trip", amountCents: 15000 }]
+          }
+        }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Altere a Entrada destinada para R$ 150,00 e destine R$ 150,00 para Viagem.",
+      localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+    });
+    expect(sent.body.proposalIds).toHaveLength(1);
+    const proposal = (await agent.get("/api/assistant/messages")).body.messages[1].proposals[0].proposal;
+    expect(proposal.effects.join(" ")).toContain("Viagem");
+    const confirmed = await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+    expect(confirmed.status).toBe(200);
+    expect((await repository.read()).data.goals.find((item) => item.id === "trip").currentCents).toBe(15000);
+    expect((await agent.post(`/api/assistant/audits/${confirmed.body.auditId}/undo`).set("Origin", origin).send({})).status).toBe(200);
+    const restored = (await repository.read()).data;
+    expect(restored.entries).toEqual(data.entries);
+    expect(restored.goals).toEqual(data.goals);
+  });
+
+  it("updates one installment and synchronizes its plan on confirmation and undo", async () => {
+    const data = structuredClone(initialData);
+    const base = { date: "", kind: "expense", amountCents: 10000, category: "Moradia", account: "Banco teste", status: "planned", confidence: "pending", scope: "personal", note: "", installmentPlanId: "plan" };
+    data.accounts = [{ id: "bank", scope: "personal", name: "Banco teste", institution: "", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" }];
+    data.entries = [{ ...base, id: "one", description: "Primeira parcela" }, { ...base, id: "two", description: "Segunda parcela" }];
+    data.installmentPlans = [{ id: "plan", name: "Compra", category: "Moradia", account: "Banco teste", scope: "personal", totalCents: 20000, entryIds: ["one", "two"] }];
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Preparei a edição.", proposals: [{ type: "entry_update", entryId: "one", changes: { amountCents: 12000, category: "Educação" } }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Altere a Primeira parcela para R$ 120,00 e categoria Educação.",
+      localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+    });
+    expect(sent.body.proposalIds).toHaveLength(1);
+    const effects = (await agent.get("/api/assistant/messages")).body.messages[1].proposals[0].proposal.effects.join(" ");
+    expect(effects).toContain("Segunda parcela");
+    const confirmed = await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+    expect(confirmed.status).toBe(200);
+    const stored = (await repository.read()).data;
+    expect(stored.entries[1].category).toBe("Educação");
+    expect(stored.installmentPlans[0]).toMatchObject({ totalCents: 22000, category: "Educação" });
+    expect((await agent.post(`/api/assistant/audits/${confirmed.body.auditId}/undo`).set("Origin", origin).send({})).status).toBe(200);
+    expect((await repository.read()).data.entries).toEqual(data.entries);
+    expect((await repository.read()).data.installmentPlans).toEqual(data.installmentPlans);
+  });
+
+  it("retains movement context when an edit request is clarified", async () => {
+    const data = structuredClone(initialData);
+    data.entries = [{ id: "clarify-entry", date: "", kind: "expense", amountCents: 10000, category: "Moradia", description: "Conta teste", account: "A confirmar", status: "planned", confidence: "pending", scope: "personal", note: "" }];
+    await repository.write(0, data);
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(async () => new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ reply: "Qual é a descrição da movimentação?", proposals: [] }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockImplementationOnce(async () => new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Preparei a edição.", proposals: [{ type: "entry_update", entryId: "clarify-entry", changes: { amountCents: 12000 } }]
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const agent = request.agent(app);
+    await login(agent);
+    const first = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Altere a movimentação para R$ 120,00.", localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+    });
+    expect(first.body.proposalIds).toEqual([]);
+    const second = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Conta teste", localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+    });
+    expect(second.body.proposalIds).toHaveLength(1);
+    const requestBody = JSON.parse(fetchMock.mock.calls[1][1].body);
+    const context = JSON.parse(requestBody.messages.at(-1).content[0].text).financialContext;
+    expect(context.recentEntries.map((entry) => entry.id)).toContain("clarify-entry");
+  });
+
+  it("rejects deletion if the data changes after the preview", async () => {
+    const data = structuredClone(initialData);
+    data.entries = [{ id: "entry-delete", date: "", kind: "expense", amountCents: 10000, category: "Moradia", description: "Conta antiga", account: "A confirmar", status: "planned", confidence: "pending", scope: "personal", note: "" }];
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Preparei a exclusão.", proposals: [{ type: "delete", targetType: "entries", targetId: "entry-delete" }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Exclua Conta antiga.", localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+    });
+    expect(sent.body.proposalIds).toHaveLength(1);
+    data.entries[0].amountCents = 20000;
+    await repository.write(1, data);
+    expect((await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({})).status).toBe(409);
+    expect((await repository.read()).data.entries[0].amountCents).toBe(20000);
+  });
+
+  it("previews account deletion with installment effects, then confirms and undoes it", async () => {
+    const data = structuredClone(initialData);
+    data.accounts = [{ id: "bank", scope: "personal", name: "Banco teste", institution: "", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" }];
+    data.entries = [{
+      id: "installment-entry", date: dateOffsetFromRecifeToday(3), kind: "expense", amountCents: 10000,
+      category: "Moradia", description: "Compra parcelada", account: "Banco teste",
+      status: "planned", confidence: "pending", scope: "personal", note: "", installmentPlanId: "plan"
+    }];
+    data.installmentPlans = [{ id: "plan", name: "Compra", category: "Moradia", account: "Banco teste", scope: "personal", totalCents: 10000, entryIds: ["installment-entry"] }];
+    const agent = request.agent(app);
+    await login(agent);
+    expect((await agent.put("/api/data").set("Origin", origin).send({ version: 0, data })).status).toBe(200);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Preparei a exclusão.", proposals: [{ type: "delete", targetType: "accounts", targetId: "bank" }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Exclua a conta Banco teste.", localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+    });
+    expect(sent.body.proposalIds).toHaveLength(1);
+    const proposal = (await agent.get("/api/assistant/messages")).body.messages[1].proposals[0].proposal;
+    expect(proposal.effects.join(" ")).toContain("A confirmar");
+    expect((await repository.read()).data.accounts[0].name).toBe("Banco teste");
+    const confirmed = await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+    expect(confirmed.status).toBe(200);
+    let stored = (await repository.read()).data;
+    expect(stored.entries[0].account).toBe("A confirmar");
+    expect(stored.installmentPlans[0].account).toBe("A confirmar");
+    expect(stored.accounts[0].name).toBe("A confirmar");
+    expect((await agent.post(`/api/assistant/audits/${confirmed.body.auditId}/undo`).set("Origin", origin).send({})).status).toBe(200);
+    stored = (await repository.read()).data;
+    expect(stored.accounts).toEqual(data.accounts);
+    expect(stored.entries).toEqual(data.entries);
+    expect(stored.installmentPlans).toEqual(data.installmentPlans);
+  });
+
+  it("refuses to undo when a new movement uses the temporary account", async () => {
+    const data = structuredClone(initialData);
+    data.accounts = [{ id: "bank", scope: "personal", name: "Banco teste", institution: "", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" }];
+    data.entries = [{ id: "installment-entry", date: "", kind: "expense", amountCents: 10000, category: "Moradia", description: "Parcela", account: "Banco teste", status: "planned", confidence: "pending", scope: "personal", note: "", installmentPlanId: "plan" }];
+    data.installmentPlans = [{ id: "plan", name: "Compra", category: "Moradia", account: "Banco teste", scope: "personal", totalCents: 10000, entryIds: ["installment-entry"] }];
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Preparei a exclusão.", proposals: [{ type: "delete", targetType: "accounts", targetId: "bank" }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Exclua Banco teste.", localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+    });
+    const confirmed = await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+    expect(confirmed.status).toBe(200);
+    const current = await repository.read();
+    current.data.entries.push({ id: "new-entry", date: "", kind: "expense", amountCents: 200, category: "Moradia", description: "Novo", account: "A confirmar", status: "planned", confidence: "pending", scope: "personal", note: "" });
+    await repository.write(current.version, current.data);
+    const undo = await agent.post(`/api/assistant/audits/${confirmed.body.auditId}/undo`).set("Origin", origin).send({});
+    expect(undo.status).toBe(409);
+    expect((await repository.read()).data.accounts[0].name).toBe("A confirmar");
+  });
+
+  it("deletes a global category and restores category styles and references on undo", async () => {
+    const data = structuredClone(initialData);
+    data.categoryStyles = { Moradia: { icon: "🏠", color: "#123456" } };
+    data.entries = [{
+      id: "category-entry", date: "", kind: "expense", amountCents: 10000,
+      category: "Moradia", description: "Conta", account: "A confirmar",
+      status: "planned", confidence: "pending", scope: "partner", note: ""
+    }];
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Preparei a exclusão.", proposals: [{ type: "delete", targetType: "categories", targetId: "Moradia" }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Exclua a categoria Moradia.", localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+    });
+    expect(sent.body.proposalIds).toHaveLength(1);
+    const proposal = (await agent.get("/api/assistant/messages")).body.messages[1].proposals[0].proposal;
+    expect(proposal.effects.join(" ")).toContain("Outros");
+    const confirmed = await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+    expect(confirmed.status).toBe(200);
+    expect((await repository.read()).data.entries[0].category).toBe("Outros");
+    expect((await agent.post(`/api/assistant/audits/${confirmed.body.auditId}/undo`).set("Origin", origin).send({})).status).toBe(200);
+    const restored = (await repository.read()).data;
+    expect(restored.categories).toEqual(data.categories);
+    expect(restored.categoryStyles).toEqual(data.categoryStyles);
+    expect(restored.entries).toEqual(data.entries);
+  });
+
+  it.each([
+    ["entries", "income", "Entrada teste"],
+    ["accounts", "bank", "Banco teste"],
+    ["cards", "card", "Cartão teste"],
+    ["goals", "trip", "Viagem teste"],
+    ["transfers", "transfer", "Transferência teste"],
+    ["recurringBills", "bill", "Luz teste"],
+    ["categories", "Moradia", "Moradia"],
+    ["installmentPlans", "plan", "Compra teste"]
+  ])("confirms and undoes deletion of %s", async (targetType, targetId, name) => {
+    const data = structuredClone(initialData);
+    data.goals.push({ id: "trip", scope: "personal", name: "Viagem teste", targetCents: 50000, currentCents: 10000, targetDate: "", monthlyContributionCents: 0, priority: "normal" });
+    data.accounts = [
+      { id: "bank", scope: "personal", name: "Banco teste", institution: "", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" },
+      { id: "reserve", scope: "personal", name: "Reserva teste", institution: "", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" }
+    ];
+    data.cards = [{ id: "card", scope: "personal", name: "Cartão teste", institution: "", limitCents: 10000, closingDay: null, dueDay: null, owner: "Pessoal" }];
+    data.recurringBills = [{ id: "bill", scope: "personal", name: "Luz teste", amountCents: 10000, category: "Moradia", account: "Banco teste", dueDay: 15, endDate: "", essential: true, automaticDebit: false, notificationsEnabled: true, reminderDays: [1] }];
+    const base = { date: "", amountCents: 10000, category: "Moradia", account: "Banco teste", status: "settled", confidence: "confirmed", scope: "personal", note: "" };
+    data.entries = [
+      { ...base, id: "income", kind: "income", description: "Entrada teste", goalAllocations: [{ destinationType: "goal", destinationId: "trip", amountCents: 10000 }] },
+      { ...base, id: "bill-entry", kind: "expense", description: "Conta luz", recurringBillId: "bill" },
+      { ...base, id: "installment", kind: "expense", description: "Parcela teste", installmentPlanId: "plan" }
+    ];
+    data.installmentPlans = [{ id: "plan", name: "Compra teste", category: "Moradia", account: "Banco teste", scope: "personal", totalCents: 10000, entryIds: ["installment"] }];
+    data.transfers = [{ id: "transfer", date: "2026-12-15", amountCents: 1000, fromAccount: "Banco teste", toAccount: "Reserva teste", status: "settled", scope: "personal", description: "Transferência teste" }];
+    await repository.write(0, data);
+    const original = (await repository.read()).data;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Preparei a exclusão.", proposals: [{ type: "delete", targetType, targetId }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: `Exclua ${name}.`, localDate: dateOffsetFromRecifeToday(0), scope: "personal"
+    });
+    expect(sent.body.proposalIds).toHaveLength(1);
+    const proposal = (await agent.get("/api/assistant/messages")).body.messages[1].proposals[0].proposal;
+    expect(proposal.effects.length).toBeGreaterThan(0);
+    expect((await repository.read()).data).toEqual(original);
+    const confirmed = await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+    expect(confirmed.status).toBe(200);
+    expect((await agent.post(`/api/assistant/audits/${confirmed.body.auditId}/undo`).set("Origin", origin).send({})).status).toBe(200);
+    expect((await repository.read()).data).toEqual(original);
+  });
+
+  it("creates and confirms an entry with no due date and an explicit payment date", async () => {
+    const data = structuredClone(initialData);
+    data.accounts.push({
+      id: "checking", name: "Conta principal", institution: "Banco", type: "Corrente",
+      openingBalanceCents: 0, balanceDate: "2026-12-14", owner: "Pessoal"
+    });
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Preparei a proposta.",
+        proposals: [{
+          type: "entry", kind: "income", amountCents: 10000, category: "Salário",
+          description: "Salário", account: "Conta principal", date: "",
+          paymentDate: "2026-12-15", status: "settled", scope: "personal"
+        }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Recebi R$ 100,00 de salário na Conta principal hoje, sem vencimento.",
+      localDate: "2026-12-15", scope: "personal"
+    });
+    expect(sent.status).toBe(200);
+    expect(sent.body.proposalIds).toHaveLength(1);
+    const confirmed = await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+    expect(confirmed.status).toBe(200);
+    expect((await repository.read()).data.entries[0]).toMatchObject({
+      date: "", paymentDate: "2026-12-15", amountCents: 10000, status: "settled"
+    });
   });
 
   it("uses details from the active clarification exchange to prepare a transaction proposal", async () => {
@@ -499,6 +939,8 @@ describe("authenticated financial storage", () => {
     expect(response.status).toBe(200);
     expect(response.body.proposalIds).toHaveLength(1);
     const payload = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(payload.model).toBe("morph-dsv41flash-1214");
+    expect(payload.reasoning_effort).toBe("none");
     expect(payload.messages.at(-1).content).toContainEqual({
       type: "image_url",
       image_url: { url: "data:image/png;base64,aGVsbG8=" }

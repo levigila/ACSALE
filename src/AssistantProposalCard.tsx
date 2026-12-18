@@ -7,6 +7,13 @@ function moneyText(cents: number | null | undefined) {
   return cents === null || cents === undefined ? "" : (cents / 100).toFixed(2).replace(".", ",");
 }
 
+function updateValue(field: string, value: unknown) {
+  if (field === "amountCents" && typeof value === "number") return formatMoney(value);
+  if (field === "status") return value === "settled" ? "Realizada" : "Planejada";
+  if (field === "goalAllocations") return "Veja as destinações detalhadas nos efeitos abaixo";
+  return String(value ?? "") || "Não informado";
+}
+
 function auditText(value: Record<string, unknown> | null) {
   if (!value) return "sem registro anterior";
   const fields = Object.entries(value)
@@ -18,6 +25,8 @@ function auditText(value: Record<string, unknown> | null) {
 
 function proposalLabel(proposal: AssistantActionProposal) {
   if (proposal.type === "entry") return proposal.kind === "income" ? "Entrada" : "Saída";
+  if (proposal.type === "entry_update") return "Editar movimentação";
+  if (proposal.type === "delete") return "Excluir registro";
   if (proposal.type === "transfer") return "Transferência";
   if (proposal.type === "goal") return "Alteração de meta";
   if (proposal.type === "card") return "Limite do cartão";
@@ -105,6 +114,8 @@ export function AssistantProposalCard({
   const cardForProposal = proposalForLookup.type === "card"
     ? cards.find((item) => item.id === proposalForLookup.cardId)
     : undefined;
+  const entryUpdate = record.proposal.type === "entry_update" ? record.proposal : undefined;
+  const linkedAction = record.proposal.type === "entry_update" || record.proposal.type === "delete" ? record.proposal : undefined;
   const setMoneyField = (key: string, value: string) => setMoneyFields((current) => ({ ...current, [key]: value }));
   const parseNonNegative = (value: string) => {
     const parsed = parseMoneyToCents(value);
@@ -140,7 +151,7 @@ export function AssistantProposalCard({
         }
       }
       updated = { ...draft, ...values };
-    } else {
+    } else if (draft.type === "installment") {
       const updatedInstallments = installments.map(({ amount: amountText, ...item }) => {
         const amountCents = parseMoneyToCents(amountText);
         return { ...item, amountCents };
@@ -173,7 +184,8 @@ export function AssistantProposalCard({
         <label>Valor (R$)<input value={amount} inputMode="decimal" onChange={(event) => setAmount(event.target.value)} /></label>
         <label>Categoria<select value={draft.category} onChange={(event) => setField("category", event.target.value)}>{selectOptions(categories, draft.category).map((item) => <option key={item}>{item}</option>)}</select></label>
         <label>Conta/cofrinho<select value={draft.account} onChange={(event) => setField("account", event.target.value)}>{selectOptions(accounts, draft.account).map((item) => <option key={item}>{item}</option>)}</select></label>
-        <label>Data<input type="date" value={draft.date} onChange={(event) => setField("date", event.target.value)} /></label>
+        <label>Data de vencimento (opcional)<input type="date" value={draft.date} onChange={(event) => setField("date", event.target.value)} /></label>
+        <label>Data de pagamento/recebimento<input type="date" value={draft.paymentDate ?? ""} onChange={(event) => setField("paymentDate", event.target.value)} /></label>
         <label>Descrição<input value={draft.description} onChange={(event) => setField("description", event.target.value)} /></label>
         <label>Responsável<select value={draft.scope} onChange={(event) => setField("scope", event.target.value)}><option value="personal">Minhas</option><option value="partner">Acsa</option><option value="shared">Juntos</option></select></label>
         <label>Status<select value={draft.status} onChange={(event) => setField("status", event.target.value)}><option value="settled">Realizado</option><option value="planned">Planejado</option></select></label>
@@ -219,11 +231,26 @@ export function AssistantProposalCard({
           <div><dt>Valor</dt><dd>{formatMoney(record.proposal.amountCents)}</dd></div>
           <div><dt>Categoria</dt><dd>{record.proposal.category}</dd></div>
           <div><dt>Conta/cofrinho</dt><dd>{record.proposal.account}</dd></div>
-          <div><dt>Data</dt><dd>{record.proposal.date}</dd></div>
+          <div><dt>Vencimento</dt><dd>{record.proposal.date || "Sem vencimento"}</dd></div>
+          <div><dt>Pagamento/recebimento</dt><dd>{record.proposal.paymentDate || "Não informado"}</dd></div>
           <div><dt>Descrição</dt><dd>{record.proposal.description}</dd></div>
           <div><dt>Responsável</dt><dd>{scopeLabel(record.proposal.scope)}</dd></div>
           <div><dt>Status</dt><dd>{record.proposal.status === "settled" ? "Realizado" : "Planejado"}</dd></div>
         </>}
+        {entryUpdate && <>
+          <div><dt>Movimentação</dt><dd>{entryUpdate.before.description} · {formatMoney(entryUpdate.before.amountCents)} · {entryUpdate.before.account}</dd></div>
+          <div><dt>Responsável</dt><dd>{scopeLabel(entryUpdate.before.scope)}</dd></div>
+          {Object.entries(entryUpdate.changes).map(([field, value]) => <div key={field}>
+            <dt>{({ amountCents: "Valor", category: "Categoria", description: "Descrição", account: "Conta", date: "Vencimento", paymentDate: "Pagamento/recebimento", status: "Status", note: "Observação" } as Record<string, string>)[field] ?? field}</dt>
+            <dd>{updateValue(field, Object.entries(entryUpdate.before).find(([key]) => key === field)?.[1])} → {updateValue(field, value)}</dd>
+          </div>)}
+        </>}
+        {linkedAction && <div>
+          <dt>{linkedAction.type === "delete" ? "Exclusão e efeitos" : "Efeitos da alteração"}</dt>
+          <dd>{linkedAction.type === "delete" && linkedAction.targetType === "categories" && <strong>Categoria global: afeta todas as abas. </strong>}
+            <ul>{linkedAction.effects.map((effect, index) => <li key={index}>{effect}</li>)}</ul>
+          </dd>
+        </div>}
         {record.proposal.type === "transfer" && <>
           <div><dt>Valor</dt><dd>{formatMoney(record.proposal.amountCents)}</dd></div>
           <div><dt>Origem → destino</dt><dd>{record.proposal.fromAccount} → {record.proposal.toAccount}</dd></div>
@@ -254,7 +281,7 @@ export function AssistantProposalCard({
       </dl>
       {record.proposalStatus === "pending" && <div className="assistant-card-actions">
         <button type="button" className="button button-primary button-small" disabled={busy || !writesReady} title={!writesReady ? "Aguarde o salvamento das alterações atuais." : undefined} onClick={() => onConfirm(record.proposalId)}>Confirmar</button>
-        <button type="button" className="button button-outline button-small" disabled={busy} onClick={beginEditing}>Editar</button>
+        {record.proposal.type !== "entry_update" && record.proposal.type !== "delete" && <button type="button" className="button button-outline button-small" disabled={busy} onClick={beginEditing}>Editar</button>}
         <button type="button" className="button button-ghost button-small" disabled={busy} onClick={() => onCancel(record.proposalId)}>Cancelar</button>
       </div>}
       {record.proposalStatus === "confirmed" && <div className="assistant-card-actions">

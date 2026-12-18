@@ -241,8 +241,37 @@ export const assistantEntryProposalSchema = z.object({
   description: text.min(1),
   account: text.min(1),
   date: optionalDate,
+  paymentDate: optionalDate.optional(),
   status: z.enum(["planned", "settled"]),
   scope: z.enum(["personal", "shared", "partner"])
+}).strict();
+
+export const assistantEntryUpdateSchema = z.object({
+  type: z.literal("entry_update"),
+  entryId: id,
+  changes: z.object({
+    amountCents: cents.positive().optional(),
+    category: text.min(1).optional(),
+    description: text.min(1).optional(),
+    account: text.min(1).optional(),
+    date: optionalDate.optional(),
+    paymentDate: optionalDate.optional(),
+    status: z.enum(["planned", "settled"]).optional(),
+    note: text.optional(),
+    goalAllocations: z.array(goalAllocation).max(20).optional()
+  }).strict().refine((value) => Object.keys(value).length > 0),
+  before: entry.optional(),
+  documentVersion: z.number().int().safe().nonnegative().optional(),
+  effects: z.array(z.string().max(100000)).max(30000).optional()
+}).strict();
+
+export const assistantDeleteProposalSchema = z.object({
+  type: z.literal("delete"),
+  targetType: z.enum(["entries", "accounts", "cards", "goals", "transfers", "recurringBills", "categories", "installmentPlans"]),
+  targetId: text.min(1),
+  scope: financialScope.optional(),
+  documentVersion: z.number().int().safe().nonnegative().optional(),
+  effects: z.array(z.string().max(100000)).max(30000).optional()
 }).strict();
 
 export const assistantTransferProposalSchema = z.object({
@@ -302,6 +331,8 @@ export const assistantInstallmentProposalSchema = z.object({
 
 export const assistantProposalSchema = z.discriminatedUnion("type", [
   assistantEntryProposalSchema,
+  assistantEntryUpdateSchema,
+  assistantDeleteProposalSchema,
   assistantTransferProposalSchema,
   assistantGoalProposalSchema,
   assistantCardProposalSchema,

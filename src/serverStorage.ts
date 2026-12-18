@@ -1,4 +1,4 @@
-import { isAppData, normalizeAppData } from "./finance";
+import { isAppData, isEntry, normalizeAppData } from "./finance";
 import type { AppData, FinancialNotification } from "./finance";
 
 export const serverMode = import.meta.env.VITE_STORAGE_MODE === "server";
@@ -90,8 +90,38 @@ export interface AssistantInstallmentProposal {
   installments: { amountCents: number; date: string; status: "planned" | "settled" }[];
 }
 
+export interface AssistantEntryUpdateProposal {
+  type: "entry_update";
+  entryId: string;
+  documentVersion: number;
+  before: import("./finance").Entry;
+  effects: string[];
+  changes: {
+    amountCents?: number;
+    category?: string;
+    description?: string;
+    account?: string;
+    date?: string;
+    paymentDate?: string;
+    status?: "planned" | "settled";
+    note?: string;
+    goalAllocations?: import("./finance").GoalAllocation[];
+  };
+}
+
+export interface AssistantDeleteProposal {
+  type: "delete";
+  targetType: "entries" | "accounts" | "cards" | "goals" | "transfers" | "recurringBills" | "categories" | "installmentPlans";
+  targetId: string;
+  scope: "personal" | "partner" | "shared";
+  documentVersion: number;
+  effects: string[];
+}
+
 export type AssistantActionProposal =
   | AssistantEntryProposal
+  | AssistantEntryUpdateProposal
+  | AssistantDeleteProposal
   | AssistantTransferProposal
   | AssistantGoalProposal
   | AssistantCardProposal
@@ -132,6 +162,8 @@ function isAssistantProposal(value: unknown): value is AssistantProposalRecord {
   const isDate = (date: unknown): boolean => typeof date === "string" &&
     (date === "" || /^\d{4}-\d{2}-\d{2}$/.test(date));
   const isScope = (scope: unknown): boolean => ["personal", "partner", "shared"].includes(String(scope));
+  const isEffects = (effects: unknown): effects is string[] => Array.isArray(effects) &&
+    effects.length > 0 && effects.every((item) => typeof item === "string");
   const isInstallments = (items: unknown): boolean => Array.isArray(items) && items.length >= 2 &&
     items.every((item) => item && typeof item === "object" &&
       isCents((item as Record<string, unknown>).amountCents, true) &&
@@ -142,7 +174,19 @@ function isAssistantProposal(value: unknown): value is AssistantProposalRecord {
       ? ["income", "expense"].includes(String(proposal.kind)) &&
         isCents(proposal.amountCents, true) && typeof proposal.category === "string" &&
         typeof proposal.description === "string" && typeof proposal.account === "string" &&
-        isDate(proposal.date) && ["planned", "settled"].includes(String(proposal.status)) && isScope(proposal.scope)
+        isDate(proposal.date) && (proposal.paymentDate === undefined || isDate(proposal.paymentDate)) &&
+        ["planned", "settled"].includes(String(proposal.status)) && isScope(proposal.scope)
+      : proposal.type === "entry_update"
+        ? typeof proposal.entryId === "string" && Number.isSafeInteger(proposal.documentVersion) &&
+          isEntry(proposal.before) && proposal.before.id === proposal.entryId && isEffects(proposal.effects) &&
+          Boolean(proposal.changes && typeof proposal.changes === "object" && !Array.isArray(proposal.changes) &&
+            Object.keys(proposal.changes).length > 0 &&
+            Object.keys(proposal.changes).every((key) => ["amountCents", "category", "description", "account", "date", "paymentDate", "status", "note", "goalAllocations"].includes(key)) &&
+            isEntry({ ...proposal.before, ...proposal.changes }))
+      : proposal.type === "delete"
+        ? ["entries", "accounts", "cards", "goals", "transfers", "recurringBills", "categories", "installmentPlans"].includes(String(proposal.targetType)) &&
+          typeof proposal.targetId === "string" && isScope(proposal.scope) &&
+          Number.isSafeInteger(proposal.documentVersion) && isEffects(proposal.effects)
       : proposal.type === "transfer"
         ? isCents(proposal.amountCents, true) && typeof proposal.fromAccount === "string" &&
           typeof proposal.toAccount === "string" && proposal.fromAccount !== proposal.toAccount &&

@@ -406,7 +406,7 @@ function isCents(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value);
 }
 
-function isEntry(value: unknown): value is Entry {
+export function isEntry(value: unknown): value is Entry {
   if (!isRecord(value)) return false;
   return isText(value.id) && (value.date === "" || /^\d{4}-\d{2}-\d{2}$/.test(String(value.date))) &&
     (value.paymentDate === undefined || value.paymentDate === "" || /^\d{4}-\d{2}-\d{2}$/.test(String(value.paymentDate))) &&

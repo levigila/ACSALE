@@ -144,7 +144,7 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
   const data = filterFinancialDataByScope(sourceData, scope);
   const month = localDate.slice(0, 7);
   const requestedPeriod = inferRequestedMonth(query);
-  const needsHistory = Boolean(requestedPeriod) || /\b(gastei|gasto|despesa|despesas|entrada|receita|receitas|hist[oó]rico|cart[aã]o|fatura|sal[aá]rio|p[oó]s-gradua[cç][aã]o|quando termina)\b/i.test(query);
+  const needsHistory = Boolean(requestedPeriod) || /\b(gastei|gasto|despesa|despesas|entrada|receita|receitas|hist[oó]rico|cart[aã]o|fatura|sal[aá]rio|p[oó]s-gradua[cç][aã]o|quando termina|editar|edite|alterar|altere|corrigir|corrija|atualizar|atualize|mudar|mude|trocar|troque|excluir|exclua|apagar|apague|remover|remova|deletar|delete|movimenta[cç][aã]o|lan[cç]amento)\b/i.test(query);
   const monthEntries = data.entries.filter((entry) => entryActivityDate(entry).startsWith(month));
   const currentMonth = {
     incomeSettledCents: sumEntries(monthEntries, "income", "settled"),
@@ -173,7 +173,7 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
   const accounts = data.accounts.map((account) => {
     const isMealBenefit = account.isMealBenefit ?? account.type === "Conta de benefício";
     if (account.openingBalanceCents === null || !account.balanceDate) {
-      return { name: account.name, type: account.type, isMealBenefit, balanceCents: null, balanceAsOf: null };
+      return { id: account.id, name: account.name, type: account.type, isMealBenefit, balanceCents: null, balanceAsOf: null };
     }
     const movement = data.entries
       .filter((entry) => entry.account === account.name && entry.status === "settled" &&
@@ -185,6 +185,7 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
       .reduce((sum, transfer) => sum + (transfer.toAccount === account.name ? transfer.amountCents : 0) -
         (transfer.fromAccount === account.name ? transfer.amountCents : 0), 0);
     return {
+      id: account.id,
       name: account.name,
       type: account.type,
       isMealBenefit,
@@ -198,6 +199,7 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
       .sort((left, right) => entryActivityDate(right).localeCompare(entryActivityDate(left)))
       .slice(0, 80)
       .map((entry) => ({
+        id: entry.id,
         date: entry.date,
         paymentDate: entry.paymentDate ?? null,
         activityDate: entryActivityDate(entry),
@@ -207,7 +209,9 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
         description: entry.description.slice(0, 120),
         account: entry.account,
         status: entry.status,
-        scope: entry.scope
+        scope: entry.scope,
+        installmentPlanId: entry.installmentPlanId ?? null,
+        goalAllocations: entry.goalAllocations ?? []
       }))
     : [];
   const requestedPeriodEntries = requestedPeriod
@@ -216,6 +220,7 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
         (!requestedPeriod.year || entryActivityDate(entry).slice(0, 4) === requestedPeriod.year))
       .slice(0, 200)
       .map((entry) => ({
+        id: entry.id,
         date: entry.date,
         paymentDate: entry.paymentDate ?? null,
         activityDate: entryActivityDate(entry),
@@ -225,7 +230,9 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
         description: entry.description.slice(0, 120),
         account: entry.account,
         status: entry.status,
-        scope: entry.scope
+        scope: entry.scope,
+        installmentPlanId: entry.installmentPlanId ?? null,
+        goalAllocations: entry.goalAllocations ?? []
       }))
     : [];
   const monthlyCategoryTotals = new Map();
@@ -250,8 +257,9 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
     goals,
     accounts,
     cards: data.cards.map(({ id, name, limitCents, usedLimitCents }) => ({ id, name, limitCents, usedLimitCents: usedLimitCents ?? null })),
-    transfers: /\btransfer[eê]ncia|transferir|cofrinho\b/i.test(query) ? (data.transfers ?? []).slice(-50) : [],
+    transfers: /\btransfer[eê]ncia|transferir|cofrinho|excluir|exclua|apagar|apague|remover|remova|deletar|delete\b/i.test(query) ? (data.transfers ?? []).slice(-50) : [],
     installmentPlans: (data.installmentPlans ?? []).map((plan) => ({
+      id: plan.id,
       name: plan.name,
       category: plan.category,
       account: plan.account,
@@ -271,8 +279,8 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
         remainingCents: balanceCents === null || reserveTargetCents === null ? null : Math.max(reserveTargetCents - balanceCents, 0)
       };
     })(),
-    recurringBills: data.recurringBills.map(({ name, amountCents, category, account, dueDay, endDate, automaticDebit }) => ({
-      name, amountCents, category, account, dueDay, endDate: endDate || null, automaticDebit
+    recurringBills: data.recurringBills.map(({ id, name, amountCents, category, account, dueDay, endDate, automaticDebit }) => ({
+      id, name, amountCents, category, account, dueDay, endDate: endDate || null, automaticDebit
     })),
     upcomingBills: getUpcomingBills(data.recurringBills, localDate),
     categories: data.categories,
@@ -329,7 +337,9 @@ export const assistantSystemPrompt = `Você é o assistente financeiro pessoal d
 Separe fatos confirmados de itens planejados. Valores planejados não são realizados. Não trate salário, 13º, FGTS ou verba restrita como equivalentes. Contas com isMealBenefit são benefícios restritos: só proponha despesas na categoria Alimentação e nunca proponha transferir o saldo para outra conta. Esse saldo não é dinheiro de uso livre. Transferências entre outras contas/cofrinhos são transferência, não receita nem despesa. Pagamento de fatura de cartão não é uma nova despesa; não proponha registrá-lo como gasto. Nunca diga que moveu dinheiro, pagou contas ou acessou bancos. Não solicite senhas, números de cartão ou credenciais.
 
 Você pode propor até 20 ações independentes por resposta. Tipos aceitos:
-- {"type":"entry","kind":"income|expense","amountCents":inteiro,"category":"...","description":"...","account":"...","date":"YYYY-MM-DD ou vazio se não houver vencimento","status":"settled|planned","scope":"personal|partner|shared"}
+- {"type":"entry","kind":"income|expense","amountCents":inteiro,"category":"...","description":"...","account":"...","date":"YYYY-MM-DD ou vazio se não houver vencimento","paymentDate":"YYYY-MM-DD ou vazio, opcional","status":"settled|planned","scope":"personal|partner|shared"}
+- {"type":"entry_update","entryId":"ID de recentEntries ou requestedPeriodEntries","changes":{"amountCents":inteiro,"category":"...","description":"...","account":"...","date":"YYYY-MM-DD ou vazio","paymentDate":"YYYY-MM-DD ou vazio","status":"planned|settled","note":"...","goalAllocations":[{"destinationType":"goal|reserve","destinationId":"ID da meta ou reserva","amountCents":inteiro}]}}; inclua em changes somente os campos explicitamente solicitados. Ao mudar o valor de entrada destinada a metas, peça a divisão completa e os respectivos valores. Se houver mais de um lançamento possível, peça detalhes para identificá-lo.
+- {"type":"delete","targetType":"entries|accounts|cards|goals|transfers|recurringBills|categories|installmentPlans","targetId":"ID do registro no contexto, ou nome exato para categories"}. Proponha somente se a pessoa pedir explicitamente excluir e identificar o registro pelo nome ou descrição; jamais afirme que já foi excluído. O servidor mostrará os efeitos antes da confirmação.
 - {"type":"transfer","amountCents":inteiro,"fromAccount":"...","toAccount":"...","date":"YYYY-MM-DD","status":"settled|planned","scope":"personal|partner|shared","description":"..."}
 - {"type":"goal","goalId":"ID existente","name":"opcional","targetCents":inteiro,"currentCents":inteiro,"targetDate":"YYYY-MM-DD ou vazio","monthlyContributionCents":inteiro}; inclua somente os campos explicitamente alterados.
 - {"type":"card","cardId":"ID existente","limitCents":inteiro ou null,"usedLimitCents":inteiro ou null}; inclua pelo menos um campo explicitamente alterado.

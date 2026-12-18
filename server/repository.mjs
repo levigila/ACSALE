@@ -1,6 +1,59 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { documentSchema } from "./schema.mjs";
+import { createDailyAlerts } from "./alerts.mjs";
+import { accountReferences, prepareLinkedAction } from "./assistantActions.mjs";
+
+async function refreshEntryAlerts(client, changedEntryIds, alerts, today) {
+  const changedIds = new Set(changedEntryIds);
+  if (!changedIds.size) return;
+  const existing = await client.query(
+    "SELECT id, alert_key AS \"alertKey\" FROM financial_notification WHERE type = 'due'"
+  );
+  const isForChangedEntry = (alertKey) => [...changedIds].some((id) =>
+    alertKey.startsWith(`due:${id}:`) ||
+    alertKey.startsWith(`overdue:${id}:`) ||
+    alertKey === `autodebit-shortfall:${id}`
+  );
+  const desiredDueAlerts = alerts.filter((alert) =>
+    alert.type === "due" && isForChangedEntry(alert.alertKey)
+  );
+  const desiredKeys = new Set(desiredDueAlerts.map((alert) => alert.alertKey));
+  for (const notification of existing.rows) {
+    if (isForChangedEntry(notification.alertKey) && !desiredKeys.has(notification.alertKey)) {
+      await client.query("DELETE FROM financial_notification WHERE id = $1", [notification.id]);
+    }
+  }
+  for (const alert of desiredDueAlerts) {
+    await client.query(
+      `INSERT INTO financial_notification
+        (id, alert_key, type, severity, title, body, target_page)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      ON CONFLICT (alert_key) DO UPDATE SET
+        severity = EXCLUDED.severity, title = EXCLUDED.title, body = EXCLUDED.body,
+        target_page = EXCLUDED.target_page, created_at = now(), read_at = NULL`,
+      [randomUUID(), alert.alertKey, alert.type, alert.severity, alert.title, alert.body, alert.targetPage]
+    );
+  }
+  const date = new Date(`${today}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+  const weeklyKey = `weekly:${date.toISOString().slice(0, 10)}`;
+  const weeklyAlert = alerts.find((alert) => alert.alertKey === weeklyKey);
+  if (weeklyAlert) {
+    await client.query(
+      `INSERT INTO financial_notification
+        (id, alert_key, type, severity, title, body, target_page)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      ON CONFLICT (alert_key) DO UPDATE SET
+        severity = EXCLUDED.severity, title = EXCLUDED.title, body = EXCLUDED.body,
+        target_page = EXCLUDED.target_page, created_at = now(), read_at = NULL`,
+      [randomUUID(), weeklyAlert.alertKey, weeklyAlert.type, weeklyAlert.severity,
+        weeklyAlert.title, weeklyAlert.body, weeklyAlert.targetPage]
+    );
+  } else {
+    await client.query("DELETE FROM financial_notification WHERE alert_key = $1", [weeklyKey]);
+  }
+}
 
 export function createRepository(pool) {
   return {
@@ -39,59 +92,7 @@ export function createRepository(pool) {
           return null;
         }
 
-        const changedIds = new Set(changedEntryIds);
-        if (changedIds.size) {
-          const existing = await client.query(
-            "SELECT id, alert_key AS \"alertKey\" FROM financial_notification WHERE type = 'due'"
-          );
-          const isForChangedEntry = (alertKey) => [...changedIds].some((id) =>
-            alertKey.startsWith(`due:${id}:`) ||
-            alertKey.startsWith(`overdue:${id}:`) ||
-            alertKey === `autodebit-shortfall:${id}`
-          );
-          const desiredDueAlerts = alerts.filter((alert) =>
-            alert.type === "due" && isForChangedEntry(alert.alertKey)
-          );
-          const desiredKeys = new Set(desiredDueAlerts.map((alert) => alert.alertKey));
-          for (const notification of existing.rows) {
-            if (isForChangedEntry(notification.alertKey) && !desiredKeys.has(notification.alertKey)) {
-              await client.query("DELETE FROM financial_notification WHERE id = $1", [notification.id]);
-            }
-          }
-          for (const alert of desiredDueAlerts) {
-            await client.query(
-              `INSERT INTO financial_notification
-                (id, alert_key, type, severity, title, body, target_page)
-              VALUES ($1, $2, $3, $4, $5, $6, $7)
-              ON CONFLICT (alert_key) DO UPDATE SET
-                severity = EXCLUDED.severity, title = EXCLUDED.title, body = EXCLUDED.body,
-                target_page = EXCLUDED.target_page, created_at = now(), read_at = NULL`,
-              [randomUUID(), alert.alertKey, alert.type, alert.severity, alert.title, alert.body, alert.targetPage]
-            );
-          }
-
-          const weekStart = (() => {
-            const date = new Date(`${today}T00:00:00Z`);
-            date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
-            return date.toISOString().slice(0, 10);
-          })();
-          const weeklyKey = `weekly:${weekStart}`;
-          const weeklyAlert = alerts.find((alert) => alert.alertKey === weeklyKey);
-          if (weeklyAlert) {
-            await client.query(
-              `INSERT INTO financial_notification
-                (id, alert_key, type, severity, title, body, target_page)
-              VALUES ($1, $2, $3, $4, $5, $6, $7)
-              ON CONFLICT (alert_key) DO UPDATE SET
-                severity = EXCLUDED.severity, title = EXCLUDED.title, body = EXCLUDED.body,
-                target_page = EXCLUDED.target_page, created_at = now(), read_at = NULL`,
-              [randomUUID(), weeklyAlert.alertKey, weeklyAlert.type, weeklyAlert.severity,
-                weeklyAlert.title, weeklyAlert.body, weeklyAlert.targetPage]
-            );
-          } else {
-            await client.query("DELETE FROM financial_notification WHERE alert_key = $1", [weeklyKey]);
-          }
-        }
+        await refreshEntryAlerts(client, changedEntryIds, alerts, today);
 
         await client.query("COMMIT");
         return result.rows[0].version;
@@ -292,7 +293,7 @@ export function createRepository(pool) {
       );
       return result.rowCount === 1;
     },
-    async confirmAssistantProposal(id, expectedVersion, actor) {
+    async confirmAssistantProposal(id, expectedVersion, actor, today, expectedPayload) {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
@@ -307,6 +308,10 @@ export function createRepository(pool) {
         if (proposalResult.rows[0].status !== "pending") {
           await client.query("ROLLBACK");
           return { status: "not_pending" };
+        }
+        if (!isDeepStrictEqual(proposalResult.rows[0].payload, expectedPayload)) {
+          await client.query("ROLLBACK");
+          return { status: "conflict" };
         }
         const documentResult = await client.query(
           "SELECT version, data FROM financial_document WHERE id = 1 FOR UPDATE"
@@ -327,6 +332,8 @@ export function createRepository(pool) {
           "UPDATE financial_document SET data = $1::jsonb, version = $2, updated_at = now() WHERE id = 1",
           [JSON.stringify(parsedDocument.data), version]
         );
+        const entryIds = changeSet.filter((change) => change.collection === "entries").map((change) => change.id);
+        if (entryIds.length) await refreshEntryAlerts(client, entryIds, createDailyAlerts(parsedDocument.data, today), today);
         const auditId = randomUUID();
         const primaryChange = changeSet[0];
         await client.query(
@@ -346,7 +353,7 @@ export function createRepository(pool) {
         client.release();
       }
     },
-    async undoAssistantAction(auditId, expectedVersion, actor) {
+    async undoAssistantAction(auditId, expectedVersion, actor, today) {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
@@ -383,6 +390,8 @@ export function createRepository(pool) {
           "UPDATE financial_document SET data = $1::jsonb, version = $2, updated_at = now() WHERE id = 1",
           [JSON.stringify(parsedDocument.data), version]
         );
+        const entryIds = changeSet.filter((change) => change.collection === "entries").map((change) => change.id);
+        if (entryIds.length) await refreshEntryAlerts(client, entryIds, createDailyAlerts(parsedDocument.data, today), today);
         await client.query(
           "UPDATE financial_chat_audit SET undone_at = now() WHERE id = $1",
           [auditId]
@@ -408,6 +417,7 @@ export function createRepository(pool) {
 }
 
 function applyAssistantProposal(source, proposal) {
+  if (proposal.type === "entry_update" || proposal.type === "delete") return prepareLinkedAction(source, proposal);
   const document = structuredClone(source);
   const changeSet = [];
   const recordChange = (collection, before, after) => {
@@ -486,16 +496,26 @@ function applyAssistantProposal(source, proposal) {
 function reverseAssistantChanges(source, changeSet) {
   const document = structuredClone(source);
   for (const change of [...changeSet].reverse()) {
+    if (change.property) {
+      if (!isDeepStrictEqual(document[change.collection] ?? null, change.after)) return null;
+      if (change.before === null) delete document[change.collection];
+      else document[change.collection] = change.before;
+      continue;
+    }
     const items = [...(document[change.collection] ?? [])];
     const current = items.find((item) => item.id === change.id);
     if (change.after === null ? current !== undefined : !current || !isDeepStrictEqual(current, change.after)) return null;
+    if (change.referencesBefore && !isDeepStrictEqual(accountReferences(document, change.after.name), change.referencesBefore)) return null;
+    if (change.after === null && ["accounts", "cards"].includes(change.collection) &&
+        [...document.accounts, ...document.cards].some((item) => item.name === change.before.name)) return null;
     const index = items.findIndex((item) => item.id === change.id);
     if (change.before === null) {
       if (index >= 0) items.splice(index, 1);
     } else if (index >= 0) {
       items[index] = change.before;
     } else {
-      items.push(change.before);
+      if (Number.isSafeInteger(change.index) && change.index >= 0) items.splice(Math.min(change.index, items.length), 0, change.before);
+      else items.push(change.before);
     }
     document[change.collection] = items;
   }

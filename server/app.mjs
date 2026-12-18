@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import { sendNotification, setVapidDetails } from "web-push";
 import { createDailyAlerts } from "./alerts.mjs";
+import { AssistantActionError, prepareLinkedAction } from "./assistantActions.mjs";
 import {
   assistantMessageSchema,
   assistantProposalEditSchema,
@@ -25,6 +26,8 @@ import {
   extractAmountCandidates,
   extractAssistantResponse
 } from "./assistant.mjs";
+
+const morphModel = "morph-dsv41flash-1214";
 
 function isValidISODate(value) {
   return Number.isFinite(Date.parse(`${value}T00:00:00Z`)) &&
@@ -97,7 +100,10 @@ function consumesExplicitAmounts(proposals, sourceText) {
         ? [proposal.targetCents, proposal.currentCents, proposal.monthlyContributionCents].filter(Number.isSafeInteger)
         : proposal.type === "card"
           ? [proposal.limitCents, proposal.usedLimitCents].filter(Number.isSafeInteger)
-          : proposal.installments.map((installment) => installment.amountCents);
+          : proposal.type === "delete" ? []
+          : proposal.type === "entry_update"
+            ? [proposal.changes.amountCents].filter(Number.isSafeInteger)
+            : proposal.installments.map((installment) => installment.amountCents);
     for (const amount of values) {
       const count = remaining.get(amount) ?? 0;
       if (count < 1) return false;
@@ -180,11 +186,54 @@ function validateMealBenefitChanges(previousData, nextData) {
 
 function validateAssistantProposal(proposal, sourceText, today, data, accounts, selectedScope) {
   const imageAttached = sourceText.includes("[Imagem anexada;");
-  if (proposal.type === "entry") {
+  if (proposal.type === "delete") {
+    if (!/\b(excluir|exclua|exclui|apagar|apague|remover|remova|deletar|delete)\b/i.test(sourceText)) return "Informe que deseja excluir o registro.";
+    const items = data[proposal.targetType] ?? [];
+    const target = proposal.targetType === "categories" ? items.find((item) => item === proposal.targetId) : items.find((item) => item.id === proposal.targetId);
+    const name = typeof target === "string" ? target : target?.description ?? target?.name;
+    if (!name || !containsAssistantPhrase(sourceText, name)) return "Informe o nome ou descrição exata do registro que deseja excluir.";
+    if (items.filter((item) => normalizeAssistantText(typeof item === "string" ? item : item.description ?? item.name ?? "") === normalizeAssistantText(name)).length !== 1) return "Há mais de um registro com esse nome. Revise-os na tela correspondente.";
+  } else if (proposal.type === "entry_update") {
+    const target = data.entries.find((item) => item.id === proposal.entryId && item.scope === selectedScope);
+    if (!/\b(editar|edite|alterar|altere|alter[ae]|corrigir|corrija|atualizar|atualize|mudar|mude|trocar|troque)\b/i.test(sourceText)) return "Informe se deseja alterar o lançamento.";
+    if (!target || !containsAssistantPhrase(sourceText, target.description)) return "Informe a descrição exata da movimentação que deseja editar.";
+    if (data.entries.filter((item) => normalizeAssistantText(item.description) === normalizeAssistantText(target.description)).length !== 1) return "Há mais de uma movimentação com essa descrição. Edite-a diretamente em Movimentações.";
+    const changes = proposal.changes;
+    if (changes.category !== undefined && (!data.categories.includes(changes.category) || !identifiesCategory(changes.category, sourceText))) return "Informe a nova categoria.";
+    if (changes.account !== undefined && (!accounts.includes(changes.account) || !identifiesAccount(changes.account, accounts, sourceText))) return "Informe a nova conta ou cartão.";
+    if (changes.description !== undefined && !containsAssistantPhrase(sourceText, changes.description)) return "Informe a nova descrição exata.";
+    if (changes.note !== undefined && (changes.note
+      ? !containsAssistantPhrase(sourceText, changes.note)
+      : !/\b(limpar|remover|apagar|excluir)\s+(a\s+)?observa[cç][aã]o\b/i.test(sourceText))) return "Informe a observação exata.";
+    if (changes.goalAllocations !== undefined) {
+      if (changes.goalAllocations.length === 0 && !/\b(sem destina[cç][aã]o|remover destina[cç][oõ]es|limpar destina[cç][oõ]es)\b/i.test(sourceText)) return "Confirme que deseja remover todas as destinações.";
+      const amounts = extractAmountCandidates(sourceText);
+      for (const allocation of changes.goalAllocations) {
+        const destination = allocation.destinationType === "goal"
+          ? data.goals.find((item) => item.id === allocation.destinationId)
+          : data.accounts.find((item) => item.id === allocation.destinationId && item.isEmergencyReserve);
+        if (!destination || !containsAssistantPhrase(sourceText, destination.name) || !amounts.includes(allocation.amountCents)) {
+          return "Informe o nome e o valor de cada destinação.";
+        }
+      }
+    }
+    for (const date of [changes.date, changes.paymentDate]) {
+      if (date && (!isValidISODate(date) || !explicitlyMentionsDate(sourceText, date, today))) return "Informe a nova data exata.";
+      if (date === "" && !/\b(sem data|sem vencimento|remover data|limpar data)\b/i.test(sourceText)) return "Confirme que deseja limpar a data.";
+    }
+    if (changes.status === "settled" && !/\b(pag[oa]|recebid[oa]|realizad[oa])\b/i.test(sourceText)) return "Informe que o lançamento foi pago ou recebido.";
+    if (changes.status === "planned" && !/\b(pendente|previst[oa]|planejad[oa])\b/i.test(sourceText)) return "Informe que o lançamento está pendente ou previsto.";
+    if (changes.status === "settled" && target.status !== "settled" && !changes.paymentDate) return "Informe a data efetiva de pagamento ou recebimento.";
+    const updated = { ...target, ...changes };
+    if ((changes.paymentDate !== undefined || changes.status !== undefined) &&
+        updated.status === "settled" && updated.paymentDate && updated.paymentDate > today) return "Uma data futura deve permanecer como pagamento previsto. Informe que o lançamento está pendente.";
+    if (updated.kind === "expense" && isMealBenefitAccount(findProposalAccount(data, updated.account, updated.scope)) && !isFoodCategory(updated.category)) return "O benefício está restrito a despesas da categoria Alimentação.";
+  } else if (proposal.type === "entry") {
     const supportedIntent = /\b(receb[ií]|recebemos|paguei|pagamos|gastei|gastamos|comprei|compramos|vendi|vendemos|registre|registrar|anote|anotar|adiciona|adicionar|lance|lançar|caiu)\b/i.test(sourceText) ||
       sourceText.includes("[Conteúdo do anexo]") || imageAttached;
     if (!supportedIntent) return "Diga se deseja registrar esse lançamento.";
     if (proposal.date && !explicitlyMentionsDate(sourceText, proposal.date, today) && !imageAttached) return "Informe ou confirme a data do lançamento.";
+    if (proposal.paymentDate && !explicitlyMentionsDate(sourceText, proposal.paymentDate, today) && !imageAttached) return "Informe ou confirme a data de pagamento ou recebimento.";
     if (!accounts.includes(proposal.account) || (!identifiesAccount(proposal.account, accounts, sourceText) && !imageAttached)) return "Informe qual conta ou cartão cadastrado deve ser usado.";
     if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, sourceText) && !imageAttached)) return "Confirme a categoria; não vou escolher uma sem informação.";
     const account = findProposalAccount(data, proposal.account, proposal.scope);
@@ -234,13 +283,26 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts, 
   return null;
 }
 
-function validateStoredProposal(proposal, data) {
+function validateStoredProposal(proposal, data, today = currentFinancialDate()) {
   const accountNames = new Set((data?.accounts ?? []).map((account) => account.name));
   const accountOrCardNames = new Set([...accountNames, ...(data?.cards ?? []).map((card) => card.name)]);
+  if (proposal.type === "entry_update") {
+    const entry = data?.entries.find((item) => item.id === proposal.entryId);
+    if (!entry || !proposal.before || !isDeepStrictEqual(entry, proposal.before)) return false;
+    const next = { ...entry, ...proposal.changes };
+    return (proposal.changes.category === undefined || data.categories.includes(next.category)) &&
+      (proposal.changes.account === undefined || accountOrCardNames.has(next.account)) &&
+      (!next.date || isValidISODate(next.date)) && (!next.paymentDate || isValidISODate(next.paymentDate)) &&
+      !((proposal.changes.paymentDate !== undefined || proposal.changes.status !== undefined) &&
+        next.status === "settled" && next.paymentDate && next.paymentDate > today) &&
+      !(next.kind === "expense" && isMealBenefitAccount(findProposalAccount(data, next.account, next.scope)) && !isFoodCategory(next.category));
+  }
+  if (proposal.type === "delete") return Number.isSafeInteger(proposal.documentVersion) && Array.isArray(proposal.effects);
   if (proposal.type === "entry") {
     const account = findProposalAccount(data, proposal.account, proposal.scope);
     return data?.categories.includes(proposal.category) && accountOrCardNames.has(proposal.account) &&
       (proposal.date === "" || isValidISODate(proposal.date)) &&
+      (!proposal.paymentDate || isValidISODate(proposal.paymentDate)) &&
       !(proposal.kind === "expense" && isMealBenefitAccount(account) && !isFoodCategory(proposal.category));
   }
   if (proposal.type === "transfer") {
@@ -562,9 +624,9 @@ export function createApp({
         images.length ? "\n[Imagem anexada; conteúdo visual enviado junto para análise]" : ""
       ].join("");
       const scopedData = filterFinancialDataByScope(document.data, parsed.data.scope);
-      const context = buildAssistantContext(scopedData, userContent, parsed.data.localDate, parsed.data.scope);
       const history = await repository.listAssistantMessages(12);
       const validationSource = assistantValidationSource(history, userContent);
+      const context = buildAssistantContext(scopedData, validationSource, parsed.data.localDate, parsed.data.scope);
       let response;
       try {
         response = await fetch("https://api.morphllm.com/v1/chat/completions", {
@@ -574,7 +636,7 @@ export function createApp({
             "Content-Type": "application/json"
           },
           body: JSON.stringify({
-            model: "morph-glm53flash",
+            model: morphModel,
             temperature: 0.1,
             max_tokens: 1800,
             reasoning_effort: "none",
@@ -637,7 +699,11 @@ export function createApp({
               clarification ||= reason;
               continue;
             }
-            if (proposal.type === "entry" && !isValidISODate(proposal.date)) continue;
+            if (proposal.type === "entry" &&
+                ((proposal.date && !isValidISODate(proposal.date)) || (proposal.paymentDate && !isValidISODate(proposal.paymentDate)))) {
+              clarification ||= "Informe uma data de vencimento ou pagamento válida.";
+              continue;
+            }
             if (proposal.type === "transfer" &&
                 (!data.accounts.some((account) => account.name === proposal.fromAccount) ||
                  !data.accounts.some((account) => account.name === proposal.toAccount) ||
@@ -645,7 +711,24 @@ export function createApp({
             if (proposal.type === "installment" &&
                 proposal.installments.some((installment) => !isValidISODate(installment.date))) continue;
             if (proposal.type === "goal" && proposal.targetDate && !isValidISODate(proposal.targetDate)) continue;
-            supportedProposals.push(proposal);
+            if (proposal.type === "entry_update" || proposal.type === "delete") {
+              const before = data.entries.find((item) => item.id === proposal.entryId);
+              const candidate = proposal.type === "entry_update"
+                ? { type: proposal.type, entryId: proposal.entryId, changes: proposal.changes, before, documentVersion: document.version }
+                : { type: proposal.type, targetType: proposal.targetType, targetId: proposal.targetId, scope: parsed.data.scope, documentVersion: document.version };
+              try {
+                const result = prepareLinkedAction(document.data, candidate);
+                const restriction = validateMealBenefitChanges(document.data, result.document);
+                if (restriction) {
+                  clarification ||= restriction;
+                  continue;
+                }
+                supportedProposals.push({ ...candidate, effects: result.effects });
+              } catch (error) {
+                if (!(error instanceof AssistantActionError)) throw error;
+                clarification ||= error.message;
+              }
+            } else supportedProposals.push(proposal);
           }
           if (supportedProposals.length && consumesExplicitAmounts(supportedProposals, validationSource)) {
             proposals = supportedProposals;
@@ -676,6 +759,7 @@ export function createApp({
     try {
       const document = await repository.read();
       const proposal = parsed.data.proposal;
+      if (proposal.type === "entry_update" || proposal.type === "delete") return res.status(400).json({ error: "Cancele e peça uma nova proposta para esta ação." });
       if (!validateStoredProposal(proposal, document.data)) return res.status(400).json({ error: "Revise a proposta: ela deve usar valores, datas e entidades válidas." });
       const updated = await repository.updateAssistantProposal(req.params.id, proposal);
       if (!updated) return res.status(409).json({ error: "A proposta não está mais pendente." });
@@ -695,10 +779,13 @@ export function createApp({
       const parsedProposal = assistantProposalListSchema.safeParse([legacyPayload]);
       if (!parsedProposal.success) return res.status(400).json({ error: "A proposta armazenada não é válida." });
       const document = await repository.read();
+      if (["entry_update", "delete"].includes(parsedProposal.data[0].type) && parsedProposal.data[0].documentVersion !== document.version) {
+        return res.status(409).json({ error: "Os dados mudaram desde a proposta. Cancele e solicite uma nova alteração." });
+      }
       if (!validateStoredProposal(parsedProposal.data[0], document.data)) {
         return res.status(409).json({ error: "A categoria ou conta foi removida. Edite a proposta e tente novamente." });
       }
-      const result = await repository.confirmAssistantProposal(req.params.id, document.version, username);
+      const result = await repository.confirmAssistantProposal(req.params.id, document.version, username, currentFinancialDate(), storedProposal.payload);
       if (result.status === "conflict") return res.status(409).json({ error: "Os dados mudaram em outra sessão. Atualize os dados e confirme novamente." });
       if (result.status === "not_pending") return res.status(409).json({ error: "Esta proposta já foi confirmada ou cancelada." });
       if (result.status === "invalid_data") return res.status(400).json({ error: "O lançamento não passou pela validação financeira do sistema." });
@@ -722,7 +809,7 @@ export function createApp({
     if (!req.params.id || req.params.id.length > 128) return res.status(400).json({ error: "Identificador de auditoria inválido." });
     try {
       const document = await repository.read();
-      const result = await repository.undoAssistantAction(req.params.id, document.version, username);
+      const result = await repository.undoAssistantAction(req.params.id, document.version, username, currentFinancialDate());
       if (result.status === "conflict") return res.status(409).json({ error: "Os dados mudaram em outra sessão. Atualize e tente desfazer novamente." });
       if (result.status === "changed") return res.status(409).json({ error: "Este lançamento foi alterado depois da confirmação e não pode ser desfeito automaticamente." });
       if (result.status !== "undone") return res.status(404).json({ error: "Ação não encontrada ou já desfeita." });
@@ -745,7 +832,7 @@ export function createApp({
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
-          model: "morph-glm53flash",
+          model: morphModel,
           temperature: 0.2,
           max_tokens: 450,
           reasoning_effort: "none",
