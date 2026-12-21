@@ -64,8 +64,17 @@ function containsAssistantPhrase(text, phrase) {
 function identifiesAccount(account, accounts, text) {
   if (containsAssistantPhrase(text, account)) return true;
   const accountDigits = account.match(/\d+/g) ?? [];
-  const mentionedDigits = text.match(/\d+/g) ?? [];
-  if (accountDigits.some((digits) => mentionedDigits.includes(digits))) return true;
+  const withoutAmountsAndDates = text
+    .replace(/R\$\s*\d[\d.,]*/gi, " ")
+    .replace(/\b\d[\d.,]*\s*(?:reais?|centavos?)\b/gi, " ")
+    .replace(/\b(?:por|valor de|custou|paguei|gastei|recebi)\s+\d[\d.,]*/gi, " ")
+    .replace(/\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/g, " ")
+    .replace(/\bdia\s+\d{1,2}\b/gi, " ")
+    .replace(/\b\d+[.,]\d+\b/g, " ");
+  if (accountDigits.some((digits) =>
+    containsAssistantPhrase(withoutAmountsAndDates, digits) &&
+    accounts.filter((other) => (other.match(/\d+/g) ?? []).includes(digits)).length === 1
+  )) return true;
   const tokens = normalizeAssistantText(account).split(" ").filter((token) => token.length > 2);
   const uniqueTokens = tokens.filter((token) => accounts.every((other) =>
     other === account || !normalizeAssistantText(other).split(" ").includes(token)
@@ -73,19 +82,68 @@ function identifiesAccount(account, accounts, text) {
   return uniqueTokens.some((token) => containsAssistantPhrase(text, token));
 }
 
-function identifiesCategory(category, text) {
-  if (containsAssistantPhrase(text, category)) return true;
-  const normalizedCategory = normalizeAssistantText(category);
+function identifiesCategory(category, categories, text) {
+  const explicit = categories.filter((item) => containsAssistantPhrase(text, item));
+  if (explicit.length) return explicit.length === 1 && explicit[0] === category;
   const categoryAliases = {
     educacao: ["pos", "pos graduacao", "curso", "faculdade", "escola"],
     salario: ["adiantamento", "salario"],
     "renda extra": ["vendi", "venda", "freelance", "bico"],
-    alimentacao: ["mercado", "supermercado", "restaurante", "comida"],
+    alimentacao: ["alimento", "alimentos", "alimentar", "refeicao", "refeicoes", "mercado", "supermercado", "restaurante", "comida", "almoco", "jantar", "lanche", "hamburguer", "acai", "pizza"],
     transporte: ["uber", "gasolina", "combustivel", "onibus"],
     moradia: ["aluguel", "condominio", "conta de luz", "conta de agua"],
     saude: ["farmacia", "consulta", "medico"]
   };
-  return (categoryAliases[normalizedCategory] ?? []).some((alias) => containsAssistantPhrase(text, alias));
+  const matches = categories.filter((item) => (categoryAliases[normalizeAssistantText(item)] ?? [])
+    .some((alias) => containsAssistantPhrase(text, alias)));
+  return matches.length === 1 && matches[0] === category;
+}
+
+function canonicalAssistantName(name, choices, identifies) {
+  const exact = choices.filter((item) => normalizeAssistantText(item) === normalizeAssistantText(name));
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return name;
+  const matches = choices.filter((item) => identifies(item, choices, name));
+  return matches.length === 1 ? matches[0] : name;
+}
+
+function canonicalizeAssistantProposal(proposal, categories, accounts) {
+  const category = (value) => canonicalAssistantName(value, categories, identifiesCategory);
+  const account = (value) => canonicalAssistantName(value, accounts, identifiesAccount);
+  if (proposal.type === "entry" || proposal.type === "installment") {
+    return { ...proposal, category: category(proposal.category), account: account(proposal.account) };
+  }
+  if (proposal.type === "entry_update") {
+    return { ...proposal, changes: {
+      ...proposal.changes,
+      ...(proposal.changes.category !== undefined ? { category: category(proposal.changes.category) } : {}),
+      ...(proposal.changes.account !== undefined ? { account: account(proposal.changes.account) } : {})
+    } };
+  }
+  if (proposal.type === "transfer") {
+    return { ...proposal, fromAccount: account(proposal.fromAccount), toAccount: account(proposal.toAccount) };
+  }
+  return proposal;
+}
+
+function categoryChoices(categories) {
+  const names = [];
+  let length = 0;
+  for (const category of categories) {
+    if (length + category.length > 2000) break;
+    names.push(category);
+    length += category.length + 2;
+  }
+  if (!names.length) return "Não há categorias disponíveis; cadastre uma na tela Categorias.";
+  const remaining = categories.length - names.length;
+  return `Categorias disponíveis: ${names.join(", ")}.${remaining ? ` Há mais ${remaining} na tela Categorias.` : ""}`;
+}
+
+function includeCategoryChoices(reply, categories) {
+  const normalized = normalizeAssistantText(reply);
+  if (!/\bcategorias?\b/.test(normalized) || (!/[?¿]/.test(reply) && !/\b(informe|confirme|escolha|selecione|qual|quais|preciso|falta|diga)\b/.test(normalized))) return reply;
+  const choices = categoryChoices(categories);
+  return `${reply}\n\n${choices}`;
 }
 
 function consumesExplicitAmounts(proposals, sourceText) {
@@ -210,7 +268,7 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts, 
     if (!target || !containsAssistantPhrase(sourceText, target.description)) return "Informe a descrição exata da movimentação que deseja editar.";
     if (data.entries.filter((item) => normalizeAssistantText(item.description) === normalizeAssistantText(target.description)).length !== 1) return "Há mais de uma movimentação com essa descrição. Edite-a diretamente em Movimentações.";
     const changes = proposal.changes;
-    if (changes.category !== undefined && (!data.categories.includes(changes.category) || !identifiesCategory(changes.category, sourceText))) return "Informe a nova categoria.";
+    if (changes.category !== undefined && (!data.categories.includes(changes.category) || !identifiesCategory(changes.category, data.categories, sourceText))) return "Informe a nova categoria.";
     if (changes.account !== undefined && (!accounts.includes(changes.account) || !identifiesAccount(changes.account, accounts, sourceText))) return "Informe a nova conta ou cartão.";
     if (changes.description !== undefined && !containsAssistantPhrase(sourceText, changes.description)) return "Informe a nova descrição exata.";
     if (changes.note !== undefined && (changes.note
@@ -246,13 +304,14 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts, 
     if (proposal.date && !explicitlyMentionsDate(sourceText, proposal.date, today) && !imageAttached) return "Informe ou confirme a data do lançamento.";
     if (proposal.paymentDate && !explicitlyMentionsDate(sourceText, proposal.paymentDate, today) && !imageAttached) return "Informe ou confirme a data de pagamento ou recebimento.";
     if (!accounts.includes(proposal.account) || (!identifiesAccount(proposal.account, accounts, sourceText) && !imageAttached)) return "Informe qual conta ou cartão cadastrado deve ser usado.";
-    if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, sourceText) && !imageAttached)) return "Confirme a categoria; não vou escolher uma sem informação.";
+    if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, data.categories, sourceText) && !imageAttached)) return "Confirme a categoria; não consegui identificá-la com segurança.";
     const account = findProposalAccount(data, proposal.account, proposal.scope);
     if (proposal.kind === "expense" && isMealBenefitAccount(account) && !isFoodCategory(proposal.category)) return "O benefício está restrito a despesas da categoria Alimentação.";
     if (proposal.scope !== selectedScope) return "A proposta não corresponde à aba financeira selecionada.";
     if (/\bfatura\b|pagamento\s+(da|de)\s+(fatura|cart[aã]o)/i.test(sourceText) && proposal.kind === "expense") return "Pagamento de fatura não será uma nova despesa.";
   } else if (proposal.type === "transfer") {
     if (!/\btransfer[eê]ncia|transferir|transferi|mover|movimentar|cofrinho\b/i.test(sourceText)) return "Confirme que deseja registrar uma transferência.";
+    if (proposal.fromAccount === proposal.toAccount) return "Informe contas diferentes para origem e destino.";
     if (!accounts.includes(proposal.fromAccount) || !accounts.includes(proposal.toAccount) ||
         ((!identifiesAccount(proposal.fromAccount, accounts, sourceText) || !identifiesAccount(proposal.toAccount, accounts, sourceText)) && !imageAttached)) {
       return "Informe claramente as contas de origem e destino cadastradas.";
@@ -270,7 +329,7 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts, 
     if (proposal.targetDate === "" && !/\b(sem prazo|remover prazo|sem data)\b/i.test(sourceText)) return "Confirme que deseja remover o prazo da meta.";
   } else if (proposal.type === "installment") {
     if (!/\b(parcel|vezes|entrada)\b/i.test(sourceText)) return "Confirme que deseja registrar um parcelamento.";
-    if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, sourceText) && !imageAttached)) return "Confirme a categoria das parcelas.";
+    if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, data.categories, sourceText) && !imageAttached)) return "Confirme a categoria das parcelas.";
     if (!accounts.includes(proposal.account) || (!identifiesAccount(proposal.account, accounts, sourceText) && !imageAttached)) return "Informe qual conta ou cartão cadastrado deve ser usado nas parcelas.";
     if (isMealBenefitAccount(findProposalAccount(data, proposal.account, proposal.scope)) && !isFoodCategory(proposal.category)) return "O benefício está restrito a parcelas da categoria Alimentação.";
     if (proposal.scope !== selectedScope) return "A proposta não corresponde à aba financeira selecionada.";
@@ -702,7 +761,8 @@ export function createApp({
           const existingAccounts = [...data.accounts.map((account) => account.name), ...data.cards.map((card) => card.name)];
           const supportedProposals = [];
           let clarification = "";
-          for (const proposal of parsedProposals.data) {
+          for (const rawProposal of parsedProposals.data) {
+            const proposal = canonicalizeAssistantProposal(rawProposal, data.categories, existingAccounts);
             if (proposal.type === "entry" && !/\b(outr[oa]|nov[oa]|novamente|de novo|mais um|mais uma|duplicar|repetir)\b/i.test(parsed.data.message)) {
               const prior = [...history].reverse().flatMap((message) => message.proposals ?? []).find((item) =>
                 ["pending", "confirmed"].includes(item.proposalStatus) && isDeepStrictEqual(item.proposal, proposal)
@@ -764,12 +824,15 @@ export function createApp({
           else if (!proposals.length && rawProposals.length) reply = clarification || "Não consegui validar a proposta com os dados informados. Confira conta, categoria, responsável, valor e data.";
           else if (proposals.length < parsedProposals.data.length) reply = `${reply}\n\nApresentei somente as ações que consegui validar; confirme ou complete as informações das demais.`;
         } else {
-          reply = "A resposta sugeriu uma ação em formato inválido; não foi preparado nenhum lançamento. Informe os detalhes novamente.";
+          reply = /\bcategorias?\b/i.test(answer.reply) && isAssistantClarification(answer.reply)
+            ? answer.reply.trim()
+            : "A resposta sugeriu uma ação em formato inválido; não foi preparado nenhum lançamento. Informe os detalhes novamente.";
         }
       } else if (rawProposals.length && isSimulationRequest(userContent)) {
         reply = answer.reply.trim();
       }
 
+      reply = includeCategoryChoices(reply, scopedData.categories);
       const proposalIds = await repository.appendAssistantTurn(userContent, reply, proposals);
       res.json({ proposalIds });
     } catch (error) {

@@ -939,9 +939,10 @@ describe("authenticated financial storage", () => {
     });
     expect(initialRequest.status).toBe(200);
     expect(initialRequest.body.proposalIds).toEqual([]);
+    expect((await agent.get("/api/assistant/messages")).body.messages.at(-1).content).toContain("Categorias disponíveis:");
 
     const clarification = await agent.post("/api/assistant/messages").set("Origin", origin).send({
-      message: "99 alimentação",
+      message: "99 alimentos",
       localDate: "2026-12-16",
       scope: "personal"
     });
@@ -954,6 +955,111 @@ describe("authenticated financial storage", () => {
       category: "Alimentação",
       account: "99Pay"
     });
+  });
+
+  it("lists available categories when the assistant asks the user to choose one", async () => {
+    const data = structuredClone(initialData);
+    data.categories = ["Alimentação", "Saúde", "Outros"];
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ reply: "Qual categoria devo usar?", proposals: [] }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Registre a compra de R$ 20,00.", localDate: "2026-12-18", scope: "personal"
+    });
+    expect(sent.body.proposalIds).toEqual([]);
+    expect((await agent.get("/api/assistant/messages")).body.messages.at(-1).content)
+      .toContain("Categorias disponíveis: Alimentação, Saúde, Outros.");
+  });
+
+  it.each(["alimentos", "refeição", "Alimentação"])("accepts 99 and the category expression %s", async (categoryText) => {
+    const data = structuredClone(initialData);
+    data.accounts.push({ id: "bank", name: "99Pay", institution: "99", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" });
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Confira a proposta.", proposals: [{
+          type: "entry", kind: "expense", amountCents: 2000, category: "Alimentação",
+          description: "Compra", account: "99Pay", date: "", status: "settled", scope: "personal"
+        }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: `Registre uma saída de R$ 20,00 na 99, categoria ${categoryText}.`,
+      localDate: "2026-12-18", scope: "personal"
+    });
+    expect(sent.body.proposalIds).toHaveLength(1);
+    expect((await repository.read()).data.entries).toHaveLength(0);
+    const confirmed = await agent.post(`/api/assistant/proposals/${sent.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+    expect(confirmed.status).toBe(200);
+    expect((await repository.read()).data.entries[0]).toMatchObject({ account: "99Pay", category: "Alimentação" });
+  });
+
+  it("normalizes the model's aliases to the registered names before confirmation", async () => {
+    const data = structuredClone(initialData);
+    data.accounts.push({ id: "bank", name: "99Pay", institution: "99", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" });
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ reply: "Confira a proposta.", proposals: [{
+        type: "entry", kind: "expense", amountCents: 2000, category: "alimentos",
+        description: "Compra", account: "99", date: "", status: "settled", scope: "personal"
+      }] }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Registre R$ 20,00 na 99 para alimentos.", localDate: "2026-12-18", scope: "personal"
+    });
+    expect(sent.body.proposalIds).toHaveLength(1);
+    const proposal = (await agent.get("/api/assistant/messages")).body.messages.at(-1).proposals[0].proposal;
+    expect(proposal).toMatchObject({ account: "99Pay", category: "Alimentação" });
+  });
+
+  it("infers Alimentação from a hamburger when no other category is named", async () => {
+    const data = structuredClone(initialData);
+    data.accounts.push({ id: "bank", name: "99Pay", institution: "99", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" });
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ reply: "Confira a proposta.", proposals: [{
+        type: "entry", kind: "expense", amountCents: 2000, category: "Alimentação",
+        description: "Hambúrguer", account: "99Pay", date: "", status: "settled", scope: "personal"
+      }] }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Comprei um hambúrguer por R$ 20,00 na 99.", localDate: "2026-12-18", scope: "personal"
+    });
+    expect(sent.body.proposalIds).toHaveLength(1);
+  });
+
+  it.each([
+    ["ambiguous account", ["99Pay", "99Bank"], ["Alimentação", "Outros"], "Registre R$ 20,00 na 99 em alimentação.", "conta"],
+    ["amount mistaken for account", ["99Pay"], ["Alimentação", "Outros"], "Comprei comida por R$ 99,00.", "conta"],
+    ["explicit different category", ["99Pay"], ["Alimentação", "Alimentos", "Outros"], "Registre R$ 20,00 na 99 na categoria alimentos.", "Categorias disponíveis"]
+  ])("asks for clarification instead of guessing: %s", async (_case, accounts, categories, message, expected) => {
+    const data = structuredClone(initialData);
+    data.categories = categories;
+    data.accounts = accounts.map((name, index) => ({ id: `bank-${index}`, name, institution: "", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" }));
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ reply: "Confira a proposta.", proposals: [{
+        type: "entry", kind: "expense", amountCents: message.includes("99,00") ? 9900 : 2000,
+        category: "Alimentação", description: "Compra", account: "99Pay", date: "", status: "settled", scope: "personal"
+      }] }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const sent = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message, localDate: "2026-12-18", scope: "personal"
+    });
+    expect(sent.body.proposalIds).toEqual([]);
+    expect((await agent.get("/api/assistant/messages")).body.messages.at(-1).content).toContain(expected);
+    expect((await repository.read()).data.entries).toEqual([]);
   });
 
   it("does not create proposals when the model changes the user's amount", async () => {
