@@ -108,4 +108,48 @@ describe("linked assistant operations", () => {
     expect(result.document.installmentPlans[0]).toMatchObject({ totalCents: 22000, category: "Educação" });
     expect(result.document.entries.find((item) => item.id === "installment-2").category).toBe("Educação");
   });
+
+  it("creates and renames accounts while preserving all account references", () => {
+    const data = fixture();
+    const created = prepareLinkedAction(data, { type: "record_create", record: {
+      collection: "accounts", name: "Nova conta", scope: "personal", institution: "", type: "Conta",
+      openingBalanceCents: null, balanceDate: "", isMealBenefit: false, isEmergencyReserve: false,
+      notificationsEnabled: true, reminderDays: [7, 3, 1, 0]
+    } });
+    expect(created.document.accounts.some((item) => item.name === "Nova conta")).toBe(true);
+
+    const before = data.accounts.find((item) => item.id === "account");
+    const updated = prepareLinkedAction(data, {
+      type: "record_update", recordId: before.id,
+      update: { collection: "accounts", changes: { name: "Banco atualizado" } },
+      before
+    });
+    expect(updated.document.entries.every((item) => item.account !== "Banco teste")).toBe(true);
+    expect(updated.document.recurringBills[0].account).toBe("Banco atualizado");
+    expect(updated.document.installmentPlans[0].account).toBe("Banco atualizado");
+    expect(updated.document.transfers[0].fromAccount).toBe("Banco atualizado");
+    expect(updated.effects.length).toBeGreaterThan(1);
+  });
+
+  it("renames categories globally and applies settings as linked changes", () => {
+    const data = fixture();
+    data.categoryStyles = { Moradia: { icon: "🏠", color: "#123456" } };
+    const category = prepareLinkedAction(data, {
+      type: "category_update", category: "Moradia", name: "Casa",
+      before: "Moradia", documentVersion: 1
+    });
+    expect(category.document.categories).toContain("Casa");
+    expect(category.document.entries.every((item) => item.category === "Casa")).toBe(true);
+    expect(category.document.installmentPlans[0].category).toBe("Casa");
+    expect(category.document.recurringBills[0].category).toBe("Casa");
+
+    const settings = prepareLinkedAction(data, {
+      type: "settings_update",
+      changes: { reserveTargetCents: 250000, couple: { incomeOne: "5000" } },
+      documentVersion: 1
+    });
+    expect(settings.document.reserveTargetCents).toBe(250000);
+    expect(settings.document.couple.incomeOne).toBe("5000");
+    expect(settings.effects.length).toBe(2);
+  });
 });

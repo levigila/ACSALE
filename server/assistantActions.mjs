@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { documentSchema } from "./schema.mjs";
 
 export class AssistantActionError extends Error {}
@@ -16,7 +16,8 @@ export function accountReferences(document, name) {
 const labels = {
   entries: "Movimentação", goals: "Meta", accounts: "Conta", cards: "Cartão",
   transfers: "Transferência", recurringBills: "Despesa recorrente",
-  installmentPlans: "Plano de parcelas", categories: "Categorias", categoryStyles: "Estilos de categorias"
+  installmentPlans: "Plano de parcelas", categories: "Categorias", categoryStyles: "Estilos de categorias",
+  reserveTargetCents: "Alvo da reserva", couple: "Planejamento do casal", weddingAmountConfirmed: "Saldo da meta prioritária"
 };
 const fields = {
   amountCents: "valor", currentCents: "saldo da meta", totalCents: "total das parcelas",
@@ -60,6 +61,7 @@ function describe(change, source) {
       .filter((key) => !isDeepStrictEqual(change.before?.[key], change.after?.[key]));
     return `${label}: ${keys.map((key) => `${key}: ${display(change.before?.[key], "", source)} → ${display(change.after?.[key], "", source)}`).join("; ")}`;
   }
+  if (change.property) return `${label}: ${display(change.before, "", source)} → ${display(change.after, "", source)}`;
   if (change.after === null) return `${label} "${name}": excluir (${display(change.before, "", source)})`;
   if (change.before === null) return `${label} "${name}": adicionar (${display(change.after, "", source)})`;
   const differences = [...new Set([...Object.keys(change.before), ...Object.keys(change.after)])]
@@ -119,6 +121,61 @@ export function prepareLinkedAction(source, proposal) {
       record("installmentPlans", plan, entryIds.length ? { ...plan, entryIds, totalCents } : null);
     }
   }
+  function owner(scope) {
+    return scope === "partner" ? "Acsa" : scope === "shared" ? "Juntos" : "Pessoal";
+  }
+  function assertUniqueAccountName(name, excludedId = null) {
+    if ([...document.accounts, ...document.cards].some((item) => item.id !== excludedId && item.name === name)) {
+      throw new AssistantActionError("Já existe uma conta ou cartão com esse nome.");
+    }
+  }
+  function updateAccountReferences(previousName, nextName, includeTransfers) {
+    for (const entry of [...document.entries]) if (entry.account === previousName) {
+      record("entries", entry, { ...entry, account: nextName });
+    }
+    for (const bill of [...(document.recurringBills ?? [])]) if (bill.account === previousName) {
+      record("recurringBills", bill, { ...bill, account: nextName });
+    }
+    for (const plan of [...(document.installmentPlans ?? [])]) if (plan.account === previousName) {
+      record("installmentPlans", plan, { ...plan, account: nextName });
+    }
+    if (includeTransfers) for (const transfer of [...(document.transfers ?? [])]) {
+      if (transfer.fromAccount === previousName || transfer.toAccount === previousName) record("transfers", transfer, {
+        ...transfer,
+        fromAccount: transfer.fromAccount === previousName ? nextName : transfer.fromAccount,
+        toAccount: transfer.toAccount === previousName ? nextName : transfer.toAccount
+      });
+    }
+  }
+  function normalizeCreatedRecord(recordValue) {
+    const { collection, ...values } = recordValue;
+    const id = randomUUID();
+    if (collection === "accounts") {
+      assertUniqueAccountName(values.name);
+      if (values.openingBalanceCents !== null && !values.balanceDate) throw new AssistantActionError("Informe a data-base do saldo inicial da conta.");
+      if (values.isEmergencyReserve && (values.openingBalanceCents === null || !values.balanceDate)) throw new AssistantActionError("A reserva de emergência exige saldo-base e data confirmados.");
+      if (values.isEmergencyReserve && values.isMealBenefit) throw new AssistantActionError("Uma conta de benefício restrita não pode ser a reserva de emergência.");
+      return {
+        collection,
+        item: {
+          id, ...values,
+          isMealBenefit: values.isMealBenefit || values.type === "Conta de benefício",
+          owner: owner(values.scope)
+        }
+      };
+    }
+    if (collection === "cards") {
+      assertUniqueAccountName(values.name);
+      return { collection, item: { id, ...values, owner: owner(values.scope) } };
+    }
+    if (collection === "recurringBills") return { collection, item: { id, ...values } };
+    throw new AssistantActionError("Tipo de cadastro não suportado.");
+  }
+  function renameCategoryReferences(before, after) {
+    for (const entry of [...document.entries]) if (entry.category === before) record("entries", entry, { ...entry, category: after });
+    for (const bill of [...(document.recurringBills ?? [])]) if (bill.category === before) record("recurringBills", bill, { ...bill, category: after });
+    for (const plan of [...(document.installmentPlans ?? [])]) if (plan.category === before) record("installmentPlans", plan, { ...plan, category: after });
+  }
   if (proposal.type === "entry_update") {
     const before = document.entries.find((item) => item.id === proposal.entryId);
     if (!before || !isDeepStrictEqual(before, proposal.before)) throw new AssistantActionError("Movimentação alterada desde a proposta.");
@@ -140,6 +197,84 @@ export function prepareLinkedAction(source, proposal) {
         totalCents: plan.totalCents + after.amountCents - before.amountCents
       });
     }
+  } else if (proposal.type === "record_create") {
+    const { collection, item } = normalizeCreatedRecord(proposal.record);
+    if (collection === "accounts" && item.isEmergencyReserve) {
+      for (const account of [...document.accounts]) if ((account.scope ?? "personal") === item.scope && account.isEmergencyReserve) {
+        record("accounts", account, { ...account, isEmergencyReserve: false });
+      }
+    }
+    record(collection, null, item);
+  } else if (proposal.type === "record_update") {
+    const { collection, changes } = proposal.update;
+    const before = (document[collection] ?? []).find((item) => item.id === proposal.recordId);
+    if (!before || (proposal.before && !isDeepStrictEqual(before, proposal.before))) {
+      throw new AssistantActionError("Registro alterado desde a proposta.");
+    }
+    const after = { ...before, ...changes };
+    if (collection === "accounts" || collection === "cards") {
+      if (changes.name !== undefined) assertUniqueAccountName(changes.name, before.id);
+      if (changes.scope !== undefined) after.owner = owner(changes.scope);
+      if (collection === "accounts" && after.type === "Conta de benefício") after.isMealBenefit = true;
+      if (collection === "accounts" &&
+          (changes.openingBalanceCents !== undefined || changes.balanceDate !== undefined) &&
+          after.openingBalanceCents !== null && !after.balanceDate) {
+        throw new AssistantActionError("Informe a data-base do saldo inicial da conta.");
+      }
+      if (collection === "accounts" && after.isEmergencyReserve &&
+          (changes.isEmergencyReserve === true || changes.openingBalanceCents !== undefined ||
+            changes.balanceDate !== undefined || changes.isMealBenefit === true || changes.type === "Conta de benefício") &&
+          (after.openingBalanceCents === null || !after.balanceDate || after.isMealBenefit)) {
+        throw new AssistantActionError("A reserva de emergência exige saldo-base confirmado e não pode ser uma conta de benefício.");
+      }
+      if (before.name !== after.name) updateAccountReferences(before.name, after.name, collection === "accounts");
+      record(collection, before, after);
+      if (collection === "accounts" && after.isEmergencyReserve) {
+        for (const account of [...document.accounts]) if (account.id !== after.id &&
+            (account.scope ?? "personal") === (after.scope ?? "personal") && account.isEmergencyReserve) {
+          record("accounts", account, { ...account, isEmergencyReserve: false });
+        }
+      }
+    } else {
+      record(collection, before, after);
+    }
+  } else if (proposal.type === "category_create") {
+    if (document.categories.some((item) => item.toLocaleLowerCase("pt-BR") === proposal.name.toLocaleLowerCase("pt-BR"))) {
+      throw new AssistantActionError("Já existe uma categoria com esse nome.");
+    }
+    property("categories", [...document.categories, proposal.name]);
+    if (proposal.style) {
+      property("categoryStyles", { ...(document.categoryStyles ?? {}), [proposal.name]: proposal.style });
+    }
+  } else if (proposal.type === "category_update") {
+    if (!document.categories.includes(proposal.category)) throw new AssistantActionError("Categoria não encontrada.");
+    if (proposal.category === "Outros" && proposal.name && proposal.name !== proposal.category) {
+      throw new AssistantActionError("A categoria Outros é necessária como destino seguro para movimentações.");
+    }
+    const name = proposal.name ?? proposal.category;
+    if (name !== proposal.category && document.categories.some((item) =>
+      item !== proposal.category && item.toLocaleLowerCase("pt-BR") === name.toLocaleLowerCase("pt-BR"))) {
+      throw new AssistantActionError("Já existe uma categoria com esse nome.");
+    }
+    if (name !== proposal.category) {
+      renameCategoryReferences(proposal.category, name);
+      property("categories", document.categories.map((item) => item === proposal.category ? name : item));
+    }
+    const styles = { ...(document.categoryStyles ?? {}) };
+    if (name !== proposal.category && styles[proposal.category]) {
+      styles[name] = styles[proposal.category];
+      delete styles[proposal.category];
+    }
+    if (proposal.style) styles[name] = proposal.style;
+    if (proposal.style || name !== proposal.category) property("categoryStyles", styles);
+  } else if (proposal.type === "settings_update") {
+    if (proposal.changes.reserveTargetCents !== undefined) property("reserveTargetCents", proposal.changes.reserveTargetCents);
+    if (proposal.changes.weddingAmountConfirmed !== undefined) property("weddingAmountConfirmed", proposal.changes.weddingAmountConfirmed);
+    if (proposal.changes.couple) property("couple", {
+      incomeOne: "", incomeTwo: "", essentials: "", saving: "", leisure: "",
+      ...(document.couple ?? {}),
+      ...proposal.changes.couple
+    });
   } else if (proposal.type === "delete") {
     const collection = proposal.targetType;
     if (collection === "categories") {

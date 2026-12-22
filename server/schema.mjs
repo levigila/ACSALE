@@ -287,6 +287,118 @@ export const assistantTransferProposalSchema = z.object({
   path: ["toAccount"], message: "As contas de origem e destino devem ser diferentes."
 });
 
+const assistantAccountCreateRecord = z.object({
+  collection: z.literal("accounts"),
+  name: text.min(1),
+  scope: financialScope,
+  institution: text.default(""),
+  type: text.min(1),
+  openingBalanceCents: cents.nullable().default(null),
+  balanceDate: optionalDate.default(""),
+  isMealBenefit: z.boolean().default(false),
+  isEmergencyReserve: z.boolean().default(false),
+  notificationsEnabled: z.boolean().default(true),
+  reminderDays: z.array(z.number().int().refine((value) => [0, 1, 3, 7].includes(value))).max(4).default([7, 3, 1, 0])
+}).strict();
+
+const assistantCardCreateRecord = z.object({
+  collection: z.literal("cards"),
+  name: text.min(1),
+  scope: financialScope,
+  institution: text.default(""),
+  limitCents: cents.nonnegative().nullable().default(null),
+  usedLimitCents: cents.nonnegative().nullable().default(null),
+  closingDay: z.number().int().min(1).max(31).nullable().default(null),
+  dueDay: z.number().int().min(1).max(31).nullable().default(null)
+}).strict();
+
+const assistantRecurringBillCreateRecord = z.object({
+  collection: z.literal("recurringBills"),
+  name: text.min(1),
+  scope: financialScope,
+  amountCents: cents.positive().nullable().default(null),
+  category: text.min(1),
+  account: text.default(""),
+  dueDay: z.number().int().min(1).max(31).nullable().default(null),
+  endDate: optionalDate.default(""),
+  essential: z.boolean().default(false),
+  automaticDebit: z.boolean().default(false),
+  notificationsEnabled: z.boolean().default(true),
+  reminderDays: z.array(z.number().int().refine((value) => [0, 1, 3, 7].includes(value))).max(4).default([7, 3, 1, 0])
+}).strict();
+
+export const assistantRecordCreateProposalSchema = z.object({
+  type: z.literal("record_create"),
+  record: z.discriminatedUnion("collection", [
+    assistantAccountCreateRecord,
+    assistantCardCreateRecord,
+    assistantRecurringBillCreateRecord
+  ]),
+  documentVersion: z.number().int().safe().nonnegative().optional(),
+  effects: z.array(z.string().max(100000)).max(30000).optional()
+}).strict();
+
+const assistantAccountChanges = z.object({
+  name: text.min(1).optional(),
+  scope: financialScope.optional(),
+  institution: text.optional(),
+  type: text.min(1).optional(),
+  openingBalanceCents: cents.nullable().optional(),
+  balanceDate: optionalDate.optional(),
+  isMealBenefit: z.boolean().optional(),
+  isEmergencyReserve: z.boolean().optional(),
+  notificationsEnabled: z.boolean().optional(),
+  reminderDays: z.array(z.number().int().refine((value) => [0, 1, 3, 7].includes(value))).max(4).optional()
+}).strict().refine((value) => Object.keys(value).length > 0);
+
+const assistantCardChanges = z.object({
+  name: text.min(1).optional(),
+  scope: financialScope.optional(),
+  institution: text.optional(),
+  limitCents: cents.nonnegative().nullable().optional(),
+  usedLimitCents: cents.nonnegative().nullable().optional(),
+  closingDay: z.number().int().min(1).max(31).nullable().optional(),
+  dueDay: z.number().int().min(1).max(31).nullable().optional()
+}).strict().refine((value) => Object.keys(value).length > 0);
+
+const assistantRecurringBillChanges = z.object({
+  name: text.min(1).optional(),
+  scope: financialScope.optional(),
+  amountCents: cents.positive().nullable().optional(),
+  category: text.min(1).optional(),
+  account: text.optional(),
+  dueDay: z.number().int().min(1).max(31).nullable().optional(),
+  endDate: optionalDate.optional(),
+  essential: z.boolean().optional(),
+  automaticDebit: z.boolean().optional(),
+  notificationsEnabled: z.boolean().optional(),
+  reminderDays: z.array(z.number().int().refine((value) => [0, 1, 3, 7].includes(value))).max(4).optional()
+}).strict().refine((value) => Object.keys(value).length > 0);
+
+const assistantTransferChanges = z.object({
+  date: date.optional(),
+  amountCents: cents.positive().optional(),
+  fromAccount: text.min(1).optional(),
+  toAccount: text.min(1).optional(),
+  status: z.enum(["planned", "settled"]).optional(),
+  scope: financialScope.optional(),
+  description: text.min(1).optional()
+}).strict().refine((value) => Object.keys(value).length > 0);
+
+export const assistantRecordUpdateProposalSchema = z.object({
+  type: z.literal("record_update"),
+  recordId: id,
+  update: z.discriminatedUnion("collection", [
+    z.object({ collection: z.literal("accounts"), changes: assistantAccountChanges }).strict(),
+    z.object({ collection: z.literal("cards"), changes: assistantCardChanges }).strict(),
+    z.object({ collection: z.literal("recurringBills"), changes: assistantRecurringBillChanges }).strict(),
+    z.object({ collection: z.literal("transfers"), changes: assistantTransferChanges }).strict()
+  ]),
+  before: z.record(z.string(), z.unknown()).optional(),
+  documentVersion: z.number().int().safe().nonnegative().optional(),
+  effects: z.array(z.string().max(100000)).max(30000).optional()
+}).strict();
+
 export const assistantGoalProposalSchema = z.object({
   type: z.literal("goal"),
   goalId: id,
@@ -298,6 +410,54 @@ export const assistantGoalProposalSchema = z.object({
 }).strict().refine((value) => Object.keys(value).some((key) => key !== "type" && key !== "goalId"), {
   message: "A proposta deve alterar ao menos um campo da meta."
 });
+
+export const assistantGoalCreateProposalSchema = z.object({
+  type: z.literal("goal_create"),
+  name: text.min(1),
+  scope: financialScope,
+  targetCents: cents.positive(),
+  targetDate: optionalDate.default(""),
+  monthlyContributionCents: cents.nonnegative().default(0)
+}).strict();
+
+export const assistantCategoryCreateProposalSchema = z.object({
+  type: z.literal("category_create"),
+  name: text.min(1).max(100),
+  style: categoryStyle.optional(),
+  documentVersion: z.number().int().safe().nonnegative().optional(),
+  effects: z.array(z.string().max(100000)).max(30000).optional()
+}).strict();
+
+export const assistantCategoryUpdateProposalSchema = z.object({
+  type: z.literal("category_update"),
+  category: text.min(1),
+  name: text.min(1).max(100).optional(),
+  style: categoryStyle.optional(),
+  before: text.optional(),
+  documentVersion: z.number().int().safe().nonnegative().optional(),
+  effects: z.array(z.string().max(100000)).max(30000).optional()
+}).strict().refine((value) => value.name !== undefined || value.style !== undefined, {
+  message: "A proposta deve alterar o nome ou o estilo da categoria."
+});
+
+export const assistantSettingsUpdateProposalSchema = z.object({
+  type: z.literal("settings_update"),
+  changes: z.object({
+    reserveTargetCents: cents.nonnegative().optional(),
+    couple: z.object({
+      incomeOne: z.string().max(64).optional(),
+      incomeTwo: z.string().max(64).optional(),
+      essentials: z.string().max(64).optional(),
+      saving: z.string().max(64).optional(),
+      leisure: z.string().max(64).optional()
+    }).strict().optional(),
+    weddingAmountConfirmed: z.boolean().optional()
+  }).strict().refine((value) => value.reserveTargetCents !== undefined ||
+    value.weddingAmountConfirmed !== undefined ||
+    (value.couple !== undefined && Object.keys(value.couple).length > 0)),
+  documentVersion: z.number().int().safe().nonnegative().optional(),
+  effects: z.array(z.string().max(100000)).max(30000).optional()
+}).strict().refine((value) => Object.keys(value.changes).length > 0);
 
 export const assistantCardProposalSchema = z.object({
   type: z.literal("card"),
@@ -334,7 +494,13 @@ export const assistantProposalSchema = z.discriminatedUnion("type", [
   assistantEntryUpdateSchema,
   assistantDeleteProposalSchema,
   assistantTransferProposalSchema,
+  assistantRecordCreateProposalSchema,
+  assistantRecordUpdateProposalSchema,
   assistantGoalProposalSchema,
+  assistantGoalCreateProposalSchema,
+  assistantCategoryCreateProposalSchema,
+  assistantCategoryUpdateProposalSchema,
+  assistantSettingsUpdateProposalSchema,
   assistantCardProposalSchema,
   assistantInstallmentProposalSchema
 ]);

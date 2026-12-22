@@ -23,12 +23,48 @@ function auditText(value: Record<string, unknown> | null) {
   return fields.join(" · ") || "registro atualizado";
 }
 
+function proposalFieldLabel(key: string) {
+  return ({
+    name: "Nome", scope: "Responsável", institution: "Instituição", type: "Tipo",
+    openingBalanceCents: "Saldo inicial", balanceDate: "Data do saldo",
+    isMealBenefit: "Benefício restrito", isEmergencyReserve: "Reserva de emergência",
+    notificationsEnabled: "Notificações", reminderDays: "Lembretes",
+    limitCents: "Limite", usedLimitCents: "Limite utilizado", closingDay: "Fechamento",
+    dueDay: "Vencimento", amountCents: "Valor", category: "Categoria", account: "Conta",
+    endDate: "Data final", essential: "Essencial", automaticDebit: "Débito automático",
+    fromAccount: "Origem", toAccount: "Destino", date: "Data", status: "Status",
+    description: "Descrição", reserveTargetCents: "Alvo da reserva",
+    weddingAmountConfirmed: "Saldo conciliado", incomeOne: "Renda participante 1",
+    incomeTwo: "Renda participante 2", essentials: "Despesas essenciais",
+    saving: "Metas e investimentos", leisure: "Lazer"
+  } as Record<string, string>)[key] ?? key;
+}
+
+function proposalFieldValue(key: string, value: unknown) {
+  if (key.endsWith("Cents") && (typeof value === "number" || value === null)) return formatMoney(value);
+  if (key === "scope") return value === "shared" ? "Juntos" : value === "partner" ? "Acsa" : "Minhas";
+  if (typeof value === "boolean") return value ? "Sim" : "Não";
+  if (key === "reminderDays" && Array.isArray(value)) return value.map((day) => day === 0 ? "no dia" : `${day}d`).join(", ") || "nenhum";
+  if (value === null || value === "") return "Não informado";
+  return String(value);
+}
+
+function hasEffects(proposal: AssistantActionProposal): proposal is AssistantActionProposal & { effects: string[] } {
+  return "effects" in proposal && Array.isArray(proposal.effects);
+}
+
 function proposalLabel(proposal: AssistantActionProposal) {
   if (proposal.type === "entry") return proposal.kind === "income" ? "Entrada" : "Saída";
   if (proposal.type === "entry_update") return "Editar movimentação";
   if (proposal.type === "delete") return "Excluir registro";
   if (proposal.type === "transfer") return "Transferência";
+  if (proposal.type === "record_create") return `Novo ${proposal.record.collection === "accounts" ? "cadastro de conta" : proposal.record.collection === "cards" ? "cartão" : "despesa recorrente"}`;
+  if (proposal.type === "record_update") return "Editar cadastro";
+  if (proposal.type === "category_create") return "Nova categoria";
+  if (proposal.type === "category_update") return "Editar categoria";
+  if (proposal.type === "settings_update") return "Alterar planejamento";
   if (proposal.type === "goal") return "Alteração de meta";
+  if (proposal.type === "goal_create") return "Nova meta";
   if (proposal.type === "card") return "Limite do cartão";
   return "Parcelamento";
 }
@@ -72,6 +108,10 @@ export function AssistantProposalCard({
       ...(proposal.currentCents !== undefined ? { currentCents: moneyText(proposal.currentCents) } : {}),
       ...(proposal.monthlyContributionCents !== undefined ? { monthlyContributionCents: moneyText(proposal.monthlyContributionCents) } : {})
     };
+    if (proposal.type === "goal_create") return {
+      targetCents: moneyText(proposal.targetCents),
+      monthlyContributionCents: moneyText(proposal.monthlyContributionCents)
+    };
     if (proposal.type === "card") return {
       ...(proposal.limitCents !== undefined ? { limitCents: moneyText(proposal.limitCents) } : {}),
       ...(proposal.usedLimitCents !== undefined ? { usedLimitCents: moneyText(proposal.usedLimitCents) } : {})
@@ -89,6 +129,11 @@ export function AssistantProposalCard({
         ...(record.proposal.targetCents !== undefined ? { targetCents: moneyText(record.proposal.targetCents) } : {}),
         ...(record.proposal.currentCents !== undefined ? { currentCents: moneyText(record.proposal.currentCents) } : {}),
         ...(record.proposal.monthlyContributionCents !== undefined ? { monthlyContributionCents: moneyText(record.proposal.monthlyContributionCents) } : {})
+      });
+    } else if (record.proposal.type === "goal_create") {
+      setMoneyFields({
+        targetCents: moneyText(record.proposal.targetCents),
+        monthlyContributionCents: moneyText(record.proposal.monthlyContributionCents)
       });
     } else if (record.proposal.type === "card") {
       setMoneyFields({
@@ -115,7 +160,7 @@ export function AssistantProposalCard({
     ? cards.find((item) => item.id === proposalForLookup.cardId)
     : undefined;
   const entryUpdate = record.proposal.type === "entry_update" ? record.proposal : undefined;
-  const linkedAction = record.proposal.type === "entry_update" || record.proposal.type === "delete" ? record.proposal : undefined;
+  const linkedAction = hasEffects(record.proposal) ? record.proposal : undefined;
   const setMoneyField = (key: string, value: string) => setMoneyFields((current) => ({ ...current, [key]: value }));
   const parseNonNegative = (value: string) => {
     const parsed = parseMoneyToCents(value);
@@ -130,7 +175,7 @@ export function AssistantProposalCard({
         return;
       }
       updated = { ...draft, amountCents };
-    } else if (draft.type === "goal") {
+    } else if (draft.type === "goal" || draft.type === "goal_create") {
       const values: Record<string, number> = {};
       for (const [key, value] of Object.entries(moneyFields)) {
         const cents = parseNonNegative(value);
@@ -206,6 +251,13 @@ export function AssistantProposalCard({
         {draft.targetDate !== undefined && <label>Data-alvo<input type="date" value={draft.targetDate} onChange={(event) => setField("targetDate", event.target.value)} /></label>}
         {draft.monthlyContributionCents !== undefined && <label>Aporte mensal (R$)<input value={moneyFields.monthlyContributionCents ?? ""} inputMode="decimal" onChange={(event) => setMoneyField("monthlyContributionCents", event.target.value)} /></label>}
       </>}
+      {draft.type === "goal_create" && <>
+        <label>Nome<input value={draft.name} onChange={(event) => setField("name", event.target.value)} /></label>
+        <label>Valor-alvo (R$)<input value={moneyFields.targetCents ?? ""} inputMode="decimal" onChange={(event) => setMoneyField("targetCents", event.target.value)} /></label>
+        <label>Data-alvo<input type="date" value={draft.targetDate} onChange={(event) => setField("targetDate", event.target.value)} /></label>
+        <label>Aporte mensal (R$)<input value={moneyFields.monthlyContributionCents ?? ""} inputMode="decimal" onChange={(event) => setMoneyField("monthlyContributionCents", event.target.value)} /></label>
+        <label>Responsável<select value={draft.scope} onChange={(event) => setField("scope", event.target.value)}><option value="personal">Minhas</option><option value="partner">Acsa</option><option value="shared">Juntos</option></select></label>
+      </>}
       {draft.type === "card" && <>
         {draft.limitCents !== undefined && <label>Limite total (R$)<input value={moneyFields.limitCents ?? ""} inputMode="decimal" onChange={(event) => setMoneyField("limitCents", event.target.value)} /></label>}
         {draft.usedLimitCents !== undefined && <label>Limite utilizado (R$)<input value={moneyFields.usedLimitCents ?? ""} inputMode="decimal" onChange={(event) => setMoneyField("usedLimitCents", event.target.value)} /></label>}
@@ -259,12 +311,34 @@ export function AssistantProposalCard({
           <div><dt>Responsável</dt><dd>{scopeLabel(record.proposal.scope)}</dd></div>
           <div><dt>Status</dt><dd>{record.proposal.status === "settled" ? "Realizada" : "Planejada"}</dd></div>
         </>}
+        {record.proposal.type === "record_create" && <>
+          <div><dt>Cadastro</dt><dd>{proposalLabel(record.proposal)}</dd></div>
+          {Object.entries(record.proposal.record)
+            .filter(([key]) => key !== "collection")
+            .map(([key, value]) => <div key={key}><dt>{proposalFieldLabel(key)}</dt><dd>{proposalFieldValue(key, value)}</dd></div>)}
+        </>}
+        {record.proposal.type === "category_create" && <>
+          <div><dt>Categoria</dt><dd>{record.proposal.name}</dd></div>
+          {record.proposal.style && <div><dt>Estilo</dt><dd>{record.proposal.style.icon} · {record.proposal.style.color}</dd></div>}
+        </>}
+        {record.proposal.type === "category_update" && <>
+          <div><dt>Categoria</dt><dd>{record.proposal.category}{record.proposal.name ? ` → ${record.proposal.name}` : ""}</dd></div>
+          {record.proposal.style && <div><dt>Estilo</dt><dd>{record.proposal.style.icon} · {record.proposal.style.color}</dd></div>}
+        </>}
         {record.proposal.type === "goal" && <>
           <div><dt>Meta</dt><dd>{record.proposal.name ?? goalForProposal?.name ?? record.proposal.goalId}</dd></div>
           <div><dt>{record.proposal.targetCents === undefined ? "Alvo atual" : "Novo alvo"}</dt><dd>{formatMoney(record.proposal.targetCents ?? goalForProposal?.targetCents ?? null)}</dd></div>
           <div><dt>{record.proposal.currentCents === undefined ? "Valor atual" : "Novo valor atual"}</dt><dd>{formatMoney(record.proposal.currentCents ?? goalForProposal?.currentCents ?? null)}</dd></div>
           <div><dt>{record.proposal.targetDate === undefined ? "Prazo atual" : "Novo prazo"}</dt><dd>{(record.proposal.targetDate ?? goalForProposal?.targetDate) || "Não definido"}</dd></div>
           <div><dt>{record.proposal.monthlyContributionCents === undefined ? "Aporte mensal atual" : "Novo aporte mensal"}</dt><dd>{formatMoney(record.proposal.monthlyContributionCents ?? goalForProposal?.monthlyContributionCents ?? null)}</dd></div>
+        </>}
+        {record.proposal.type === "goal_create" && <>
+          <div><dt>Meta</dt><dd>{record.proposal.name}</dd></div>
+          <div><dt>Alvo</dt><dd>{formatMoney(record.proposal.targetCents)}</dd></div>
+          <div><dt>Saldo inicial</dt><dd>{formatMoney(0)}</dd></div>
+          <div><dt>Prazo</dt><dd>{record.proposal.targetDate || "Não definido"}</dd></div>
+          <div><dt>Aporte mensal</dt><dd>{formatMoney(record.proposal.monthlyContributionCents)}</dd></div>
+          <div><dt>Responsável</dt><dd>{scopeLabel(record.proposal.scope)}</dd></div>
         </>}
         {record.proposal.type === "card" && <>
           <div><dt>Cartão</dt><dd>{cardForProposal?.name ?? record.proposal.cardId}</dd></div>
@@ -281,7 +355,7 @@ export function AssistantProposalCard({
       </dl>
       {record.proposalStatus === "pending" && <div className="assistant-card-actions">
         <button type="button" className="button button-primary button-small" disabled={busy || !writesReady} title={!writesReady ? "Aguarde o salvamento das alterações atuais." : undefined} onClick={() => onConfirm(record.proposalId)}>Confirmar</button>
-        {record.proposal.type !== "entry_update" && record.proposal.type !== "delete" && <button type="button" className="button button-outline button-small" disabled={busy} onClick={beginEditing}>Editar</button>}
+        {["entry", "transfer", "goal", "goal_create", "card", "installment"].includes(record.proposal.type) && <button type="button" className="button button-outline button-small" disabled={busy} onClick={beginEditing}>Editar</button>}
         <button type="button" className="button button-ghost button-small" disabled={busy} onClick={() => onCancel(record.proposalId)}>Cancelar</button>
       </div>}
       {record.proposalStatus === "confirmed" && <div className="assistant-card-actions">

@@ -417,7 +417,9 @@ export function createRepository(pool) {
 }
 
 function applyAssistantProposal(source, proposal) {
-  if (proposal.type === "entry_update" || proposal.type === "delete") return prepareLinkedAction(source, proposal);
+  if (["entry_update", "delete", "record_create", "record_update", "category_create", "category_update", "settings_update"].includes(proposal.type)) {
+    return prepareLinkedAction(source, proposal);
+  }
   const document = structuredClone(source);
   const changeSet = [];
   const recordChange = (collection, before, after) => {
@@ -454,6 +456,18 @@ function applyAssistantProposal(source, proposal) {
     const before = document.goals[index];
     const { type: _type, goalId: _goalId, ...updates } = proposal;
     recordChange("goals", before, { ...before, ...updates });
+  } else if (proposal.type === "goal_create") {
+    const goal = {
+      id: randomUUID(),
+      scope: proposal.scope,
+      name: proposal.name,
+      targetCents: proposal.targetCents,
+      currentCents: 0,
+      targetDate: proposal.targetDate,
+      monthlyContributionCents: proposal.monthlyContributionCents,
+      priority: "normal"
+    };
+    recordChange("goals", null, goal);
   } else if (proposal.type === "card") {
     const index = document.cards.findIndex((card) => card.id === proposal.cardId);
     if (index < 0) throw new Error("Cartão não encontrado.");

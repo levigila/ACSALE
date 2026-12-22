@@ -144,7 +144,7 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
   const data = filterFinancialDataByScope(sourceData, scope);
   const month = localDate.slice(0, 7);
   const requestedPeriod = inferRequestedMonth(query);
-  const needsHistory = Boolean(requestedPeriod) || /\b(gastei|gasto|despesa|despesas|entrada|receita|receitas|hist[oó]rico|cart[aã]o|fatura|sal[aá]rio|p[oó]s-gradua[cç][aã]o|quando termina|editar|edite|alterar|altere|corrigir|corrija|atualizar|atualize|mudar|mude|trocar|troque|excluir|exclua|apagar|apague|remover|remova|deletar|delete|registrad[oa]|confirmad[oa]|movimenta[cç][aã]o|lan[cç]amento)\b/i.test(query);
+  const needsHistory = Boolean(requestedPeriod) || /\b(gastei|gasto|despesa|despesas|entrada|receita|receitas|hist[oó]rico|cart[aã]o|fatura|sal[aá]rio|p[oó]s-gradua[cç][aã]o|quando termina|editar|edite|alterar|altere|corrigir|corrija|atualizar|atualize|mudar|mude|trocar|troque|excluir|exclua|apagar|apague|remover|remova|deletar|delete|registrad[oa]|confirmad[oa]|movimenta[cç][aã]o|lan[cç]amento|conta|recorrente|transfer[eê]ncia|categoria|meta|parcela|buscar|encontrar|listar|mostrar)\b/i.test(query);
   const monthEntries = data.entries.filter((entry) => entryActivityDate(entry).startsWith(month));
   const currentMonth = {
     incomeSettledCents: sumEntries(monthEntries, "income", "settled"),
@@ -161,6 +161,7 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
     return {
       id: goal.id,
       name: goal.name,
+      scope: recordScope(goal),
       targetCents: goal.targetCents,
       currentCents: goal.currentCents,
       remainingCents,
@@ -173,7 +174,21 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
   const accounts = data.accounts.map((account) => {
     const isMealBenefit = account.isMealBenefit ?? account.type === "Conta de benefício";
     if (account.openingBalanceCents === null || !account.balanceDate) {
-      return { id: account.id, name: account.name, type: account.type, isMealBenefit, balanceCents: null, balanceAsOf: null };
+      return {
+        id: account.id,
+        name: account.name,
+        scope: recordScope(account),
+        institution: account.institution,
+        type: account.type,
+        isMealBenefit,
+        isEmergencyReserve: account.isEmergencyReserve ?? false,
+        openingBalanceCents: account.openingBalanceCents,
+        balanceDate: account.balanceDate,
+        notificationsEnabled: account.notificationsEnabled ?? true,
+        reminderDays: account.reminderDays ?? [7, 3, 1, 0],
+        balanceCents: null,
+        balanceAsOf: null
+      };
     }
     const movement = data.entries
       .filter((entry) => entry.account === account.name && entry.status === "settled" &&
@@ -187,9 +202,15 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
     return {
       id: account.id,
       name: account.name,
+      scope: recordScope(account),
+      institution: account.institution,
       type: account.type,
       isMealBenefit,
       isEmergencyReserve: account.isEmergencyReserve ?? false,
+      openingBalanceCents: account.openingBalanceCents,
+      balanceDate: account.balanceDate,
+      notificationsEnabled: account.notificationsEnabled ?? true,
+      reminderDays: account.reminderDays ?? [7, 3, 1, 0],
       balanceCents: account.openingBalanceCents + movement + transferMovement,
       balanceAsOf: localDate
     };
@@ -256,8 +277,17 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
     currentMonth: { period: month, ...currentMonth },
     goals,
     accounts,
-    cards: data.cards.map(({ id, name, limitCents, usedLimitCents }) => ({ id, name, limitCents, usedLimitCents: usedLimitCents ?? null })),
-    transfers: /\btransfer[eê]ncia|transferir|cofrinho|excluir|exclua|apagar|apague|remover|remova|deletar|delete\b/i.test(query) ? (data.transfers ?? []).slice(-50) : [],
+    cards: data.cards.map((card) => ({
+      id: card.id,
+      name: card.name,
+      scope: recordScope(card),
+      institution: card.institution,
+      limitCents: card.limitCents,
+      usedLimitCents: card.usedLimitCents ?? null,
+      closingDay: card.closingDay,
+      dueDay: card.dueDay
+    })),
+    transfers: /\btransfer[eê]ncia|transferir|cofrinho|editar|edite|alterar|altere|atualizar|atualize|excluir|exclua|apagar|apague|remover|remova|deletar|delete\b/i.test(query) ? (data.transfers ?? []).slice(-50) : [],
     installmentPlans: (data.installmentPlans ?? []).map((plan) => ({
       id: plan.id,
       name: plan.name,
@@ -279,11 +309,25 @@ export function buildAssistantContext(sourceData, query, localDate, scope = null
         remainingCents: balanceCents === null || reserveTargetCents === null ? null : Math.max(reserveTargetCents - balanceCents, 0)
       };
     })(),
-    recurringBills: data.recurringBills.map(({ id, name, amountCents, category, account, dueDay, endDate, automaticDebit }) => ({
-      id, name, amountCents, category, account, dueDay, endDate: endDate || null, automaticDebit
+    recurringBills: data.recurringBills.map((bill) => ({
+      id: bill.id,
+      name: bill.name,
+      scope: recordScope(bill),
+      amountCents: bill.amountCents,
+      category: bill.category,
+      account: bill.account,
+      dueDay: bill.dueDay,
+      endDate: bill.endDate || null,
+      essential: bill.essential,
+      automaticDebit: bill.automaticDebit,
+      notificationsEnabled: bill.notificationsEnabled,
+      reminderDays: bill.reminderDays
     })),
     upcomingBills: getUpcomingBills(data.recurringBills, localDate),
     categories: data.categories,
+    categoryStyles: data.categoryStyles ?? {},
+    reserveTargetCents,
+    couple: data.couple ?? null,
     recentEntries,
     monthlyCategoryTotals: categoryHistory,
     requestedPeriod,
@@ -336,16 +380,22 @@ export const assistantSystemPrompt = `Você é o assistente financeiro pessoal d
 
 Separe fatos confirmados de itens planejados. Valores planejados não são realizados. Não trate salário, 13º, FGTS ou verba restrita como equivalentes. Contas com isMealBenefit são benefícios restritos: só proponha despesas na categoria Alimentação e nunca proponha transferir o saldo para outra conta. Esse saldo não é dinheiro de uso livre. Transferências entre outras contas/cofrinhos são transferência, não receita nem despesa. Pagamento de fatura de cartão não é uma nova despesa; não proponha registrá-lo como gasto. Nunca diga que moveu dinheiro, pagou contas ou acessou bancos. Não solicite senhas, números de cartão ou credenciais.
 
-Você pode propor até 20 ações independentes por resposta. Tipos aceitos:
+Você pode propor até 20 ações independentes por resposta. Para editar transferências, use record_update; transfer_update não é um tipo aceito. Tipos aceitos:
 - {"type":"entry","kind":"income|expense","amountCents":inteiro,"category":"...","description":"...","account":"...","date":"YYYY-MM-DD ou vazio se não houver vencimento","paymentDate":"YYYY-MM-DD ou vazio, opcional","status":"settled|planned","scope":"personal|partner|shared"}
 - {"type":"entry_update","entryId":"ID de recentEntries ou requestedPeriodEntries","changes":{"amountCents":inteiro,"category":"...","description":"...","account":"...","date":"YYYY-MM-DD ou vazio","paymentDate":"YYYY-MM-DD ou vazio","status":"planned|settled","note":"...","goalAllocations":[{"destinationType":"goal|reserve","destinationId":"ID da meta ou reserva","amountCents":inteiro}]}}; inclua em changes somente os campos explicitamente solicitados. Ao mudar o valor de entrada destinada a metas, peça a divisão completa e os respectivos valores. Se houver mais de um lançamento possível, peça detalhes para identificá-lo.
 - {"type":"delete","targetType":"entries|accounts|cards|goals|transfers|recurringBills|categories|installmentPlans","targetId":"ID do registro no contexto, ou nome exato para categories"}. Proponha somente se a pessoa pedir explicitamente excluir e identificar o registro pelo nome ou descrição; jamais afirme que já foi excluído. O servidor mostrará os efeitos antes da confirmação.
 - {"type":"transfer","amountCents":inteiro,"fromAccount":"...","toAccount":"...","date":"YYYY-MM-DD","status":"settled|planned","scope":"personal|partner|shared","description":"..."}
+- {"type":"record_create","record":{"collection":"accounts","name":"...","scope":"personal|partner|shared","institution":"...","type":"...","openingBalanceCents":inteiro ou null,"balanceDate":"YYYY-MM-DD ou vazio","isMealBenefit":boolean,"isEmergencyReserve":boolean,"notificationsEnabled":boolean,"reminderDays":[7,3,1,0]}}; para cartões, collection "cards" e inclua name, scope, institution, limitCents, usedLimitCents, closingDay e dueDay; para despesa recorrente, collection "recurringBills" e inclua name, scope, amountCents, category, account, dueDay, endDate, essential, automaticDebit, notificationsEnabled e reminderDays. Crie somente com informações fornecidas; desconhecidos ficam em branco/null ou usam os padrões do sistema.
+- {"type":"record_update","recordId":"ID existente","update":{"collection":"accounts|cards|recurringBills|transfers","changes":{...}}}; changes deve conter somente campos explicitamente alterados. Use os campos próprios da entidade no contexto, sem inventar valores. Ao renomear conta/cartão, o servidor atualiza referências vinculadas e mostrará os efeitos antes da confirmação.
 - {"type":"goal","goalId":"ID existente","name":"opcional","targetCents":inteiro,"currentCents":inteiro,"targetDate":"YYYY-MM-DD ou vazio","monthlyContributionCents":inteiro}; inclua somente os campos explicitamente alterados.
+- {"type":"goal_create","name":"...","scope":"personal|partner|shared","targetCents":inteiro,"targetDate":"YYYY-MM-DD ou vazio","monthlyContributionCents":inteiro}; use somente quando a pessoa pedir para criar uma meta nova, nunca para alterar uma meta existente. O saldo inicial da nova meta será zero.
+- {"type":"category_create","name":"...","style":{"icon":"ícone permitido","color":"#RRGGBB"}}; style é opcional.
+- {"type":"category_update","category":"nome exato atual","name":"novo nome opcional","style":{"icon":"ícone permitido","color":"#RRGGBB"}}; inclua name/style somente se solicitados.
+- {"type":"settings_update","changes":{"reserveTargetCents":inteiro,"couple":{"incomeOne":"...","incomeTwo":"...","essentials":"...","saving":"...","leisure":"..."}}}; inclua somente campos explicitamente alterados. reserveTargetCents é global. couple é o planejamento simulado e não movimenta dinheiro.
 - {"type":"card","cardId":"ID existente","limitCents":inteiro ou null,"usedLimitCents":inteiro ou null}; inclua pelo menos um campo explicitamente alterado.
 - {"type":"installment","name":"...","category":"...","account":"...","scope":"...","installments":[{"amountCents":inteiro,"date":"YYYY-MM-DD","status":"planned|settled"}, ...]}; cada parcela é um lançamento separado, com datas explícitas.
 
-Não transforme pergunta/simulação ("vale a pena?", "quanto seria?") em escrita: explique o cenário sem criar proposta. Para escrita, use entidades já cadastradas e dados informados. Interprete abreviações e termos equivalentes de forma cuidadosa: por exemplo, "99" pode indicar 99Pay quando não houver outra conta com 99, e "alimentos", "refeição" ou uma compra de hambúrguer podem indicar Alimentação. Use os nomes exatos cadastrados no cartão proposto; se houver ambiguidade, pergunte em vez de escolher. Ao pedir categoria, apresente as categorias disponíveis do contexto. Não invente conta, responsável, data, status ou valor. Confira entradas/saídas em anexos: em extratos/faturas, pagamento de fatura não é gasto novo. Gere propostas independentes por linha transacional e ignore saldos, cabeçalhos, limites de crédito e totais duplicados. Para transferência, origem e destino são contas/carteiras existentes. Para alteração, use os IDs e dados existentes do contexto. Para parcelas, mantenha cada valor e vencimento explícitos; não invente entrada, juros ou quantidade.
+Não transforme pergunta/simulação ("vale a pena?", "quanto seria?") em escrita: explique o cenário sem criar proposta. Para escrita, use entidades já cadastradas e dados informados. Interprete abreviações e termos equivalentes de forma cuidadosa: por exemplo, "99" pode indicar 99Pay quando não houver outra conta com 99, e "alimentos", "refeição" ou uma compra de hambúrguer podem indicar Alimentação. Use os nomes exatos cadastrados no cartão proposto; se houver ambiguidade, pergunte em vez de escolher. Ao pedir categoria, apresente as categorias disponíveis do contexto. Não invente conta, responsável, data, status, instituição, limite, saldo ou valor. Confira entradas/saídas em anexos: em extratos/faturas, pagamento de fatura não é gasto novo. Gere propostas independentes por linha transacional e ignore saldos, cabeçalhos, limites de crédito e totais duplicados. Para transferência, origem e destino são contas/carteiras existentes. Para alteração, use os IDs e dados existentes do contexto. Para parcelas, mantenha cada valor e vencimento explícitos; não invente entrada, juros ou quantidade. Nunca altere senha, autenticação, sessão ou dados de acesso; esses controles são exclusivos da interface segura.
 
 Retorne exclusivamente JSON válido no formato {"reply":"resposta","proposals":[]} ou {"reply":"resposta","proposals":[...]} (compatibilidade: um único objeto também é aceito). Cada proposta precisa de confirmação individual. A resposta deve explicar claramente o que está sendo proposto. O servidor valida os valores, datas e entidades antes de apresentar cada cartão.`;
 

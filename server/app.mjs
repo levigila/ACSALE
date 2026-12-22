@@ -123,6 +123,19 @@ function canonicalizeAssistantProposal(proposal, categories, accounts) {
   if (proposal.type === "transfer") {
     return { ...proposal, fromAccount: account(proposal.fromAccount), toAccount: account(proposal.toAccount) };
   }
+  if (proposal.type === "record_create" && proposal.record.collection === "recurringBills") {
+    return { ...proposal, record: { ...proposal.record, category: category(proposal.record.category) } };
+  }
+  if (proposal.type === "record_update") {
+    const { collection, changes } = proposal.update;
+    return { ...proposal, update: { ...proposal.update, changes: {
+      ...changes,
+      ...(changes.category !== undefined ? { category: category(changes.category) } : {}),
+      ...(changes.account !== undefined && collection === "recurringBills" ? { account: account(changes.account) } : {}),
+      ...(changes.fromAccount !== undefined ? { fromAccount: account(changes.fromAccount) } : {}),
+      ...(changes.toAccount !== undefined ? { toAccount: account(changes.toAccount) } : {})
+    } } };
+  }
   return proposal;
 }
 
@@ -156,8 +169,19 @@ function consumesExplicitAmounts(proposals, sourceText) {
       ? [proposal.amountCents]
       : proposal.type === "goal"
         ? [proposal.targetCents, proposal.currentCents, proposal.monthlyContributionCents].filter(Number.isSafeInteger)
+        : proposal.type === "goal_create"
+          ? [proposal.targetCents]
         : proposal.type === "card"
-          ? [proposal.limitCents, proposal.usedLimitCents].filter(Number.isSafeInteger)
+            ? [proposal.limitCents, proposal.usedLimitCents].filter(Number.isSafeInteger)
+          : proposal.type === "record_create"
+            ? [proposal.record.openingBalanceCents, proposal.record.limitCents, proposal.record.usedLimitCents, proposal.record.amountCents].filter(Number.isSafeInteger)
+          : proposal.type === "record_update"
+            ? [proposal.update.changes.amountCents, proposal.update.changes.openingBalanceCents, proposal.update.changes.limitCents, proposal.update.changes.usedLimitCents].filter(Number.isSafeInteger)
+          : proposal.type === "settings_update"
+            ? [
+              proposal.changes.reserveTargetCents,
+              ...Object.values(proposal.changes.couple ?? {}).flatMap((value) => extractAmountCandidates(value))
+            ].filter(Number.isSafeInteger)
           : proposal.type === "delete" ? []
           : proposal.type === "entry_update"
             ? [proposal.changes.amountCents].filter(Number.isSafeInteger)
@@ -173,7 +197,8 @@ function consumesExplicitAmounts(proposals, sourceText) {
 
 function isAssistantClarification(message) {
   return /[?¿]/.test(message) ||
-    /\b(preciso de|informe|confirme|diga se|qual|quais|em qual|para registrar|falta|acrescente|me diga|quer que eu)\b/i.test(message);
+    /\b(preciso de|informe|confirme|diga se|qual|quais|em qual|para registrar|falta|acrescente|me diga|quer que eu)\b/i.test(message) ||
+    /resposta sugeriu uma ação em formato inválido/i.test(message);
 }
 
 function assistantValidationSource(history, currentMessage) {
@@ -198,6 +223,22 @@ function recentProposalStates(history) {
 
 function isAcknowledgementOnly(text) {
   return /^(?:(?:muito|muit[oa]s|ah|ok|beleza)\s+)*(?:obrigad[oa]|agrade[cç]o|valeu)(?:\s+(?:viu|mesmo|pela ajuda|pela informa[cç][aã]o))*[!.\s]*$/i.test(text.trim());
+}
+
+function assistantPreviouslySuggestedGoalContribution(history, amountCents) {
+  return history.some((message) => message.role === "assistant" &&
+    /\b(aporte|mensal|por m[eê]s)\b/i.test(message.content) &&
+    extractAmountCandidates(message.content).includes(amountCents));
+}
+
+function mentionsGoalDate(text, date) {
+  if (explicitlyMentionsDate(text, date, "2000-01-01")) return true;
+  const monthNames = ["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+  const normalized = normalizeAssistantText(text);
+  const [year, month] = date.split("-").map(Number);
+  const monthName = monthNames[month - 1];
+  const shortName = monthName.slice(0, 3);
+  return new RegExp(`\\b(?:${monthName}|${shortName})\\s+(?:de\\s+)?${year}\\b`).test(normalized);
 }
 
 function isSimulationRequest(text) {
@@ -240,9 +281,12 @@ function validateMealBenefitChanges(previousData, nextData) {
       return "Uma conta de benefício restrita só pode ser usada em despesas recorrentes da categoria Alimentação.";
     }
   }
-  for (const entry of changedItems(previousData.entries, nextData.entries)) {
+  const changedEntryIds = new Set(changedItems(previousData.entries, nextData.entries).map((entry) => entry.id));
+  for (const entry of nextData.entries ?? []) {
     const account = findProposalAccount(nextData, entry.account, entry.scope);
-    if (entry.kind === "expense" && isMealBenefitAccount(account) && !isFoodCategory(entry.category)) {
+    if (entry.kind === "expense" &&
+        (newlyRestrictedAccountIds.has(account?.id) || changedEntryIds.has(entry.id)) &&
+        isMealBenefitAccount(account) && !isFoodCategory(entry.category)) {
       return "Uma conta de benefício restrita só pode ser usada em despesas da categoria Alimentação.";
     }
   }
@@ -319,6 +363,149 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts, 
     if (isMealBenefitAccount(findProposalAccount(data, proposal.fromAccount, proposal.scope))) return "Benefícios restritos a Alimentação não podem ser transferidos para outras contas.";
     if (!explicitlyMentionsDate(sourceText, proposal.date, today) && !imageAttached) return "Informe ou confirme a data da transferência.";
     if (proposal.scope !== selectedScope) return "A proposta não corresponde à aba financeira selecionada.";
+  } else if (proposal.type === "record_create") {
+    const record = proposal.record;
+    const createIntent = /\b(criar|crie|cria|cadastrar|cadastre|adicionar|adicione|nova|novo)\b/i.test(sourceText);
+    if (!createIntent) return "Peça explicitamente para criar ou cadastrar este item.";
+    if (record.scope !== selectedScope) return "A proposta não corresponde à aba financeira selecionada.";
+    if (!containsAssistantPhrase(sourceText, record.name)) return "Informe o nome exato do novo item.";
+    const label = record.collection === "accounts" ? "conta"
+      : record.collection === "cards" ? "cart[aã]o"
+        : "despesa recorrente|recorrente|conta";
+    if (!new RegExp(`\\b(?:${label})\\b`, "i").test(sourceText)) return "Especifique se deseja criar uma conta, cartão ou despesa recorrente.";
+    if (record.collection === "accounts" || record.collection === "cards") {
+      if ([...data.accounts, ...data.cards].some((item) => normalizeAssistantText(item.name) === normalizeAssistantText(record.name))) {
+        return "Já existe uma conta ou cartão com esse nome.";
+      }
+      if (record.institution && !containsAssistantPhrase(sourceText, record.institution)) return "Informe a instituição exata ou deixe-a em branco.";
+    }
+    if (record.collection === "accounts") {
+      if (!containsAssistantPhrase(sourceText, record.type)) return "Informe o tipo exato da conta.";
+      if (record.openingBalanceCents !== null &&
+          (!record.balanceDate || !explicitlyMentionsDate(sourceText, record.balanceDate, today))) return "Informe o saldo-base e sua data confirmada.";
+      if (record.isMealBenefit && !/\b(benef[ií]cio|alimenta[cç][aã]o)\b/i.test(sourceText)) return "Confirme que esta é uma conta de benefício restrita a Alimentação.";
+      if (record.isEmergencyReserve && !/\breserva de emerg[eê]ncia\b/i.test(sourceText)) return "Confirme que esta conta será a reserva de emergência.";
+      if (record.isEmergencyReserve && (record.openingBalanceCents === null || !record.balanceDate)) return "Informe o saldo-base confirmado da reserva.";
+    } else if (record.collection === "cards") {
+      if (record.limitCents !== null && !/\blimite\b/i.test(sourceText)) return "Informe o limite confirmado do cartão ou deixe-o em branco.";
+      if (record.usedLimitCents !== null && !/\b(utilizado|utilizada|usado|usada)\b/i.test(sourceText)) return "Informe o limite utilizado confirmado ou deixe-o em branco.";
+      for (const [field, value] of [["closingDay", record.closingDay], ["dueDay", record.dueDay]]) {
+        if (value !== null && !new RegExp(`\\b(?:dia\\s+)?${value}\\b`).test(sourceText)) return "Informe os dias exatos de fechamento e vencimento do cartão.";
+      }
+    } else {
+      if (!data.categories.includes(record.category) || !identifiesCategory(record.category, data.categories, sourceText)) return "Informe a categoria cadastrada para a despesa recorrente.";
+      if (record.account && (!accounts.includes(record.account) || !identifiesAccount(record.account, accounts, sourceText))) return "Informe a conta cadastrada ou deixe a conta a confirmar.";
+      if (record.dueDay !== null && !new RegExp(`\\b(?:dia|vence(?:mento)?)\\s+${record.dueDay}\\b`, "i").test(sourceText)) return "Informe o dia de vencimento exato ou deixe-o a confirmar.";
+      if (record.endDate && !explicitlyMentionsDate(sourceText, record.endDate, today)) return "Informe a data final exata da despesa recorrente.";
+      if (record.essential && !/\b(essencial|essenciais)\b/i.test(sourceText)) return "Confirme se esta despesa é essencial.";
+      if (record.automaticDebit && !/\b(d[eé]bito autom[aá]tico|d[eé]bito em conta)\b/i.test(sourceText)) return "Confirme se há débito automático.";
+      if (isMealBenefitAccount(findProposalAccount(data, record.account, record.scope)) && !isFoodCategory(record.category)) return "O benefício está restrito a despesas recorrentes da categoria Alimentação.";
+    }
+  } else if (proposal.type === "record_update") {
+    const { collection, changes } = proposal.update;
+    const target = data[collection]?.find((item) => item.id === proposal.recordId);
+    const targetName = target?.name ?? target?.description;
+    if (!target || !targetName || !containsAssistantPhrase(sourceText, targetName)) return "Identifique pelo nome o item que deseja alterar.";
+    if (!/\b(editar|edite|alterar|altere|atualizar|atualize|mudar|mude|trocar|troque|corrigir|corrija)\b/i.test(sourceText)) return "Peça explicitamente para alterar o item.";
+    if (target.scope && target.scope !== selectedScope) return "O item não pertence à aba financeira selecionada.";
+    if (changes.name !== undefined && !containsAssistantPhrase(sourceText, changes.name)) return "Informe o novo nome exato.";
+    if (changes.institution !== undefined &&
+        (changes.institution
+          ? !containsAssistantPhrase(sourceText, changes.institution)
+          : !/\b(limpar|remover|apagar|sem)\s+(a\s+)?institui[cç][aã]o\b/i.test(sourceText))) return "Informe a instituição exata ou confirme que deseja removê-la.";
+    if (changes.type !== undefined && !containsAssistantPhrase(sourceText, changes.type)) return "Informe o novo tipo exato da conta.";
+    if (changes.category !== undefined &&
+        (!data.categories.includes(changes.category) || !identifiesCategory(changes.category, data.categories, sourceText))) return "Informe a categoria cadastrada.";
+    for (const accountName of [changes.account, changes.fromAccount, changes.toAccount].filter(Boolean)) {
+      if (!accounts.includes(accountName) || !identifiesAccount(accountName, accounts, sourceText)) return "Informe a conta cadastrada exata.";
+    }
+    for (const key of ["amountCents", "openingBalanceCents", "limitCents", "usedLimitCents"]) {
+      const value = changes[key];
+      if (value !== undefined && value !== null && !extractAmountCandidates(sourceText).includes(value)) return "Informe o valor exato que deseja registrar.";
+      if (value === null && !/\b(limpar|remover|zerar|sem)\b/i.test(sourceText)) return "Confirme que deseja limpar o valor atual.";
+    }
+    for (const date of [changes.date, changes.balanceDate, changes.endDate]) {
+      if (date && (!isValidISODate(date) || !explicitlyMentionsDate(sourceText, date, today))) return "Informe a data exata.";
+      if (date === "" && !/\b(sem data|sem vencimento|remover data|limpar data|sem prazo)\b/i.test(sourceText)) return "Confirme que deseja limpar a data.";
+    }
+    for (const [field, day] of [["closingDay", changes.closingDay], ["dueDay", changes.dueDay]]) {
+      if (day !== undefined && day !== null && !new RegExp(`\\b(?:dia\\s+)?${day}\\b`).test(sourceText)) return "Informe o dia exato de fechamento ou vencimento.";
+    }
+    if (changes.scope !== undefined && !new RegExp(`\\b${changes.scope === "shared" ? "(?:juntos|compartilhado|compartilhada)" : changes.scope === "partner" ? "(?:acsa|dela)" : "(?:pessoal|minhas|meu)" }\\b`, "i").test(sourceText)) return "Informe o novo responsável: Minhas, Acsa ou Juntos.";
+    if (changes.status === "settled" && !/\b(pag[oa]|recebid[oa]|realizad[oa])\b/i.test(sourceText)) return "Confirme que a transferência foi realizada.";
+    if (changes.status === "planned" && !/\b(pendente|previst[oa]|planejad[oa])\b/i.test(sourceText)) return "Confirme que a transferência está prevista.";
+    if (changes.isEmergencyReserve === true && !/\breserva de emerg[eê]ncia\b/i.test(sourceText)) return "Confirme que esta conta será a reserva de emergência.";
+    if (changes.isEmergencyReserve === false && !/\b(remover|desmarcar|deixar de ser)\b/i.test(sourceText)) return "Confirme que deseja remover esta conta da reserva de emergência.";
+    if (changes.isMealBenefit === true && !/\b(benef[ií]cio|alimenta[cç][aã]o)\b/i.test(sourceText)) return "Confirme que esta é uma conta de benefício.";
+    if (changes.isMealBenefit === false && !/\b(remover|desativar|deixar de ser)\b/i.test(sourceText)) return "Confirme que a conta deixará de ser um benefício restrito.";
+    if (collection === "accounts" && changes.isMealBenefit === false &&
+        (changes.type === undefined ? target.type : changes.type) === "Conta de benefício") return "Altere também o tipo da conta para remover a restrição de benefício.";
+    if (collection === "accounts" && changes.type === "Conta de benefício" && changes.isMealBenefit === false) return "Uma conta do tipo benefício precisa permanecer restrita.";
+    if (changes.essential === true &&
+        (!/\b(essencial|essenciais)\b/i.test(sourceText) || /\bn[aã]o essencial\b/i.test(sourceText))) return "Confirme que a despesa é essencial.";
+    if (changes.essential === false && !/\b(n[aã]o essencial|deixar de ser essencial)\b/i.test(sourceText)) return "Confirme que a despesa não é essencial.";
+    if (changes.automaticDebit === true &&
+        (!/\b(d[eé]bito autom[aá]tico|d[eé]bito em conta)\b/i.test(sourceText) || /\b(sem|desativar|desativado)\b.{0,20}\bd[eé]bito\b/i.test(sourceText))) return "Confirme que há débito automático.";
+    if (changes.automaticDebit === false &&
+        !/\b(sem d[eé]bito autom[aá]tico|desativar d[eé]bito autom[aá]tico|n[aã]o h[aá] d[eé]bito autom[aá]tico)\b/i.test(sourceText)) return "Confirme que não há débito automático.";
+    if (changes.notificationsEnabled !== undefined && !/\b(ativar|ativ[ae]|desativar|desativ[ae]|notifica[cç][oõ]es|alertas)\b/i.test(sourceText)) return "Confirme a configuração de notificações.";
+    if (changes.notificationsEnabled === true && !/\b(ativar|ative|habilitar|habilite)\b/i.test(sourceText)) return "Confirme que deseja ativar as notificações.";
+    if (changes.notificationsEnabled === false && !/\b(desativar|desative|desabilitar|desabilite)\b/i.test(sourceText)) return "Confirme que deseja desativar as notificações.";
+    if (changes.reminderDays !== undefined) {
+      if (!/\b(lembrete|lembretes|alerta|alertas)\b/i.test(sourceText)) return "Confirme os lembretes desejados.";
+      if (changes.reminderDays.length === 0 && !/\b(sem lembretes|remover lembretes|limpar lembretes)\b/i.test(sourceText)) return "Confirme que deseja remover todos os lembretes.";
+      for (const day of changes.reminderDays) {
+        const mentioned = day === 0
+          ? /\b(no dia|no vencimento|no dia do vencimento)\b/i.test(sourceText)
+          : new RegExp(`\\b${day}\\s*dias?\\s+antes\\b`, "i").test(sourceText);
+        if (!mentioned) return "Informe cada prazo de lembrete desejado.";
+      }
+    }
+    const next = { ...target, ...changes };
+    if ((collection === "accounts" || collection === "cards") && changes.name !== undefined &&
+        [...data.accounts, ...data.cards].some((item) => item.id !== target.id &&
+          normalizeAssistantText(item.name) === normalizeAssistantText(changes.name))) return "Já existe uma conta ou cartão com esse nome.";
+    if (collection === "recurringBills" && changes.account === "" &&
+        !/\b(sem conta|remover conta|desvincular conta|limpar conta)\b/i.test(sourceText)) return "Confirme que deseja remover a conta vinculada.";
+    if (collection === "accounts" && next.isEmergencyReserve &&
+        (changes.isEmergencyReserve === true || changes.openingBalanceCents !== undefined ||
+          changes.balanceDate !== undefined || changes.isMealBenefit === true || changes.type === "Conta de benefício") &&
+        (next.openingBalanceCents === null || !next.balanceDate || next.isMealBenefit)) return "A reserva de emergência exige saldo-base confirmado e não pode ser uma conta de benefício.";
+    if (collection === "recurringBills" && isMealBenefitAccount(findProposalAccount(data, next.account, next.scope)) && !isFoodCategory(next.category)) return "O benefício está restrito a despesas recorrentes da categoria Alimentação.";
+    if (collection === "transfers") {
+      const sourceAccount = data.accounts.find((account) => account.name === next.fromAccount);
+      if (!data.accounts.some((account) => account.name === next.fromAccount) || !data.accounts.some((account) => account.name === next.toAccount) ||
+          next.fromAccount === next.toAccount || !isValidISODate(next.date) || isMealBenefitAccount(sourceAccount)) return "Revise as contas, data e restrições da transferência.";
+    }
+  } else if (proposal.type === "category_create") {
+    if (!/\b(criar|crie|cria|adicionar|adicione|nova|novo)\b/i.test(sourceText) ||
+        !/\b(categoria|categorias)\b/i.test(sourceText) || !containsAssistantPhrase(sourceText, proposal.name)) return "Peça para criar a categoria e informe seu nome.";
+    if (data.categories.some((item) => normalizeAssistantText(item) === normalizeAssistantText(proposal.name))) return "Essa categoria já existe.";
+    if (proposal.style && (!sourceText.includes(proposal.style.icon) || !containsAssistantPhrase(sourceText, proposal.style.color))) return "Informe exatamente o ícone e a cor desejados, ou deixe o estilo padrão.";
+  } else if (proposal.type === "category_update") {
+    if (!data.categories.includes(proposal.category) || !containsAssistantPhrase(sourceText, proposal.category)) return "Informe o nome exato da categoria que deseja editar.";
+    if (!/\b(editar|edite|alterar|altere|renomear|renomeie|mudar|mude|trocar|troque)\b/i.test(sourceText)) return "Peça explicitamente para editar a categoria.";
+    if (proposal.name !== undefined && !containsAssistantPhrase(sourceText, proposal.name)) return "Informe o novo nome exato da categoria.";
+    if (proposal.name && data.categories.some((item) => item !== proposal.category && normalizeAssistantText(item) === normalizeAssistantText(proposal.name))) return "Já existe uma categoria com esse nome.";
+    if (proposal.style && (!sourceText.includes(proposal.style.icon) || !containsAssistantPhrase(sourceText, proposal.style.color))) return "Informe exatamente o ícone e a cor desejados.";
+  } else if (proposal.type === "settings_update") {
+    const changes = proposal.changes;
+    if (changes.reserveTargetCents !== undefined && !/\b(alvo|limite|meta)\b/i.test(sourceText)) return "Informe que deseja alterar o alvo da reserva.";
+    for (const [field, value] of Object.entries(changes.couple ?? {})) {
+      const fieldNames = {
+        incomeOne: /\b(renda|sal[aá]rio).*(participante|pessoa)\s*1\b/i,
+        incomeTwo: /\b(renda|sal[aá]rio).*(participante|pessoa)\s*2\b/i,
+        essentials: /\b(despesas?|essenciais|essencial)\b/i,
+        saving: /\b(metas?|investimentos?|poupan[cç]a)\b/i,
+        leisure: /\b(lazer)\b/i
+      };
+      if (!fieldNames[field]?.test(sourceText)) return "Identifique qual valor do planejamento do casal deseja alterar.";
+      const valueAmounts = extractAmountCandidates(value);
+      if (!value.trim() && !/\b(limpar|remover|zerar|sem)\b/i.test(sourceText)) return "Confirme que deseja limpar este valor do planejamento.";
+      if (valueAmounts.some((amount) => !extractAmountCandidates(sourceText).includes(amount))) return "Informe o valor exato do planejamento.";
+    }
+    if (changes.weddingAmountConfirmed === true && !/\b(saldo).*(confirmado|conciliado)|\b(confirmo).*(saldo|meta)\b/i.test(sourceText)) return "Só confirme o saldo após a conciliação explícita.";
+    if (changes.weddingAmountConfirmed === false && !/\b(desmarcar|cancelar|n[aã]o est[aá] conciliado|n[aã]o confirmado)\b/i.test(sourceText)) return "Confirme que o saldo deixou de estar conciliado.";
   } else if (proposal.type === "goal") {
     const goal = data.goals.find((item) => item.id === proposal.goalId);
     if (!goal || !containsAssistantPhrase(sourceText, goal.name)) return "Informe qual meta cadastrada deseja alterar.";
@@ -327,6 +514,15 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts, 
     if (proposedName !== undefined && !containsAssistantPhrase(sourceText, proposedName)) return "Informe o novo nome exato da meta.";
     if (proposal.targetDate !== undefined && proposal.targetDate && !explicitlyMentionsDate(sourceText, proposal.targetDate, today)) return "Informe a data exata da meta.";
     if (proposal.targetDate === "" && !/\b(sem prazo|remover prazo|sem data)\b/i.test(sourceText)) return "Confirme que deseja remover o prazo da meta.";
+  } else if (proposal.type === "goal_create") {
+    if (!/\b(criar|crie|cria|nova|novo|outra|adicionar|adicione)\b/i.test(sourceText) ||
+        !/\b(meta|objetivo)\b/i.test(sourceText)) return "Peça explicitamente para criar uma nova meta.";
+    if (!containsAssistantPhrase(sourceText, proposal.name)) return "Informe o nome exato da nova meta.";
+    if (proposal.scope !== selectedScope) return "A proposta não corresponde à aba financeira selecionada.";
+    if (proposal.targetDate && !mentionsGoalDate(sourceText, proposal.targetDate)) return "Informe o mês e o ano exatos do prazo da meta.";
+    const sameName = data.goals.some((goal) => (goal.scope ?? "personal") === proposal.scope &&
+      normalizeAssistantText(goal.name) === normalizeAssistantText(proposal.name));
+    if (sameName) return "Já existe uma meta com esse nome para este responsável.";
   } else if (proposal.type === "installment") {
     if (!/\b(parcel|vezes|entrada)\b/i.test(sourceText)) return "Confirme que deseja registrar um parcelamento.";
     if (!data.categories.includes(proposal.category) || (!identifiesCategory(proposal.category, data.categories, sourceText) && !imageAttached)) return "Confirme a categoria das parcelas.";
@@ -356,6 +552,37 @@ function validateAssistantProposal(proposal, sourceText, today, data, accounts, 
 function validateStoredProposal(proposal, data, today = currentFinancialDate()) {
   const accountNames = new Set((data?.accounts ?? []).map((account) => account.name));
   const accountOrCardNames = new Set([...accountNames, ...(data?.cards ?? []).map((card) => card.name)]);
+  if (["record_create", "record_update", "category_create", "category_update", "settings_update"].includes(proposal.type)) {
+    try {
+      if (proposal.type === "record_create" && proposal.record.collection === "recurringBills" &&
+          (!data?.categories.includes(proposal.record.category) ||
+           (proposal.record.account && !accountOrCardNames.has(proposal.record.account)) ||
+           (proposal.record.endDate && !isValidISODate(proposal.record.endDate)) ||
+           (proposal.record.amountCents !== null && proposal.record.account &&
+            isMealBenefitAccount(findProposalAccount(data, proposal.record.account, proposal.record.scope)) &&
+            !isFoodCategory(proposal.record.category)))) return false;
+      if (proposal.type === "record_create" && proposal.record.collection === "accounts" &&
+          ((proposal.record.balanceDate && !isValidISODate(proposal.record.balanceDate)) ||
+           (proposal.record.openingBalanceCents !== null && !proposal.record.balanceDate))) return false;
+      if (proposal.type === "record_create" && proposal.record.collection === "cards" &&
+          [...(data?.accounts ?? []), ...(data?.cards ?? [])].some((item) =>
+            normalizeAssistantText(item.name) === normalizeAssistantText(proposal.record.name))) return false;
+      if (proposal.type === "record_create" && proposal.record.collection === "accounts" &&
+          [...(data?.accounts ?? []), ...(data?.cards ?? [])].some((item) =>
+            normalizeAssistantText(item.name) === normalizeAssistantText(proposal.record.name))) return false;
+      if (proposal.type === "record_update" && ["accounts", "cards"].includes(proposal.update.collection) &&
+          proposal.update.changes.name !== undefined &&
+          [...(data?.accounts ?? []), ...(data?.cards ?? [])].some((item) =>
+            item.id !== proposal.recordId && normalizeAssistantText(item.name) === normalizeAssistantText(proposal.update.changes.name))) return false;
+      if (proposal.type === "category_create" && data?.categories.some((item) =>
+        normalizeAssistantText(item) === normalizeAssistantText(proposal.name))) return false;
+      const result = prepareLinkedAction(data, proposal);
+      return !validateMealBenefitChanges(data, result.document);
+    } catch (error) {
+      if (!(error instanceof AssistantActionError)) throw error;
+      return false;
+    }
+  }
   if (proposal.type === "entry_update") {
     const entry = data?.entries.find((item) => item.id === proposal.entryId);
     if (!entry || !proposal.before || !isDeepStrictEqual(entry, proposal.before)) return false;
@@ -383,6 +610,11 @@ function validateStoredProposal(proposal, data, today = currentFinancialDate()) 
   if (proposal.type === "goal") {
     return data?.goals.some((goal) => goal.id === proposal.goalId) &&
       (proposal.targetDate === undefined || proposal.targetDate === "" || isValidISODate(proposal.targetDate));
+  }
+  if (proposal.type === "goal_create") {
+    return !data?.goals.some((goal) => (goal.scope ?? "personal") === proposal.scope &&
+      normalizeAssistantText(goal.name) === normalizeAssistantText(proposal.name)) &&
+      (!proposal.targetDate || isValidISODate(proposal.targetDate));
   }
   if (proposal.type === "card") return data?.cards.some((card) => card.id === proposal.cardId);
   if (proposal.type === "installment") {
@@ -783,6 +1015,12 @@ export function createApp({
               clarification ||= reason;
               continue;
             }
+            if (proposal.type === "goal_create" && proposal.monthlyContributionCents > 0 &&
+                !extractAmountCandidates(validationSource).includes(proposal.monthlyContributionCents) &&
+                !assistantPreviouslySuggestedGoalContribution(history, proposal.monthlyContributionCents)) {
+              clarification ||= "Informe o aporte mensal desejado para a nova meta.";
+              continue;
+            }
             if (proposal.type === "entry" &&
                 ((proposal.date && !isValidISODate(proposal.date)) || (proposal.paymentDate && !isValidISODate(proposal.paymentDate)))) {
               clarification ||= "Informe uma data de vencimento ou pagamento válida.";
@@ -795,11 +1033,16 @@ export function createApp({
             if (proposal.type === "installment" &&
                 proposal.installments.some((installment) => !isValidISODate(installment.date))) continue;
             if (proposal.type === "goal" && proposal.targetDate && !isValidISODate(proposal.targetDate)) continue;
-            if (proposal.type === "entry_update" || proposal.type === "delete") {
+            if (["entry_update", "delete", "record_create", "record_update", "category_create", "category_update", "settings_update"].includes(proposal.type)) {
               const before = data.entries.find((item) => item.id === proposal.entryId);
-              const candidate = proposal.type === "entry_update"
-                ? { type: proposal.type, entryId: proposal.entryId, changes: proposal.changes, before, documentVersion: document.version }
-                : { type: proposal.type, targetType: proposal.targetType, targetId: proposal.targetId, scope: parsed.data.scope, documentVersion: document.version };
+              let candidate = { ...proposal, documentVersion: document.version };
+              if (proposal.type === "entry_update") candidate = { ...candidate, before };
+              if (proposal.type === "delete") candidate = { ...candidate, scope: parsed.data.scope };
+              if (proposal.type === "record_update") {
+                const { collection } = proposal.update;
+                candidate = { ...candidate, before: document.data[collection]?.find((item) => item.id === proposal.recordId) };
+              }
+              if (proposal.type === "category_update") candidate = { ...candidate, before: proposal.category };
               try {
                 const result = prepareLinkedAction(document.data, candidate);
                 const restriction = validateMealBenefitChanges(document.data, result.document);
@@ -866,7 +1109,8 @@ export function createApp({
       const parsedProposal = assistantProposalListSchema.safeParse([legacyPayload]);
       if (!parsedProposal.success) return res.status(400).json({ error: "A proposta armazenada não é válida." });
       const document = await repository.read();
-      if (["entry_update", "delete"].includes(parsedProposal.data[0].type) && parsedProposal.data[0].documentVersion !== document.version) {
+      if (["entry_update", "delete", "record_create", "record_update", "category_create", "category_update", "settings_update"].includes(parsedProposal.data[0].type) &&
+          parsedProposal.data[0].documentVersion !== document.version) {
         return res.status(409).json({ error: "Os dados mudaram desde a proposta. Cancele e solicite uma nova alteração." });
       }
       if (!validateStoredProposal(parsedProposal.data[0], document.data)) {

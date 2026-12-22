@@ -1,5 +1,5 @@
 import { isAppData, isEntry, normalizeAppData } from "./finance";
-import type { AppData, FinancialNotification } from "./finance";
+import type { Account, AccountTransfer, AppData, Card, FinancialNotification, RecurringBill } from "./finance";
 
 export const serverMode = import.meta.env.VITE_STORAGE_MODE === "server";
 
@@ -95,6 +95,69 @@ export interface AssistantGoalProposal {
   monthlyContributionCents?: number;
 }
 
+export interface AssistantGoalCreateProposal {
+  type: "goal_create";
+  name: string;
+  scope: "personal" | "partner" | "shared";
+  targetCents: number;
+  targetDate: string;
+  monthlyContributionCents: number;
+}
+
+export interface AssistantRecordCreateProposal {
+  type: "record_create";
+  record: (
+    | (Omit<Account, "id" | "owner"> & { collection: "accounts" })
+    | (Omit<Card, "id" | "owner"> & { collection: "cards" })
+    | (Omit<RecurringBill, "id"> & { collection: "recurringBills" })
+  );
+  documentVersion?: number;
+  effects?: string[];
+}
+
+export interface AssistantRecordUpdateProposal {
+  type: "record_update";
+  recordId: string;
+  update: (
+    | { collection: "accounts"; changes: Partial<Omit<Account, "id" | "owner">> }
+    | { collection: "cards"; changes: Partial<Omit<Card, "id" | "owner">> }
+    | { collection: "recurringBills"; changes: Partial<Omit<RecurringBill, "id">> }
+    | { collection: "transfers"; changes: Partial<Omit<AccountTransfer, "id">> }
+  );
+  before?: Record<string, unknown>;
+  documentVersion?: number;
+  effects?: string[];
+}
+
+export interface AssistantCategoryCreateProposal {
+  type: "category_create";
+  name: string;
+  style?: import("./finance").CategoryStyle;
+  documentVersion?: number;
+  effects?: string[];
+}
+
+export interface AssistantCategoryUpdateProposal {
+  type: "category_update";
+  category: string;
+  name?: string;
+  style?: import("./finance").CategoryStyle;
+  before?: string;
+  documentVersion?: number;
+  effects?: string[];
+}
+
+export interface AssistantSettingsUpdateProposal {
+  type: "settings_update";
+  changes: {
+    reserveTargetCents?: number;
+    couple?: Partial<NonNullable<AppData["couple"]>>;
+    weddingAmountConfirmed?: boolean;
+  };
+  documentVersion?: number;
+  effects?: string[];
+}
+
 export interface AssistantCardProposal {
   type: "card";
   cardId: string;
@@ -145,6 +208,12 @@ export type AssistantActionProposal =
   | AssistantDeleteProposal
   | AssistantTransferProposal
   | AssistantGoalProposal
+  | AssistantGoalCreateProposal
+  | AssistantRecordCreateProposal
+  | AssistantRecordUpdateProposal
+  | AssistantCategoryCreateProposal
+  | AssistantCategoryUpdateProposal
+  | AssistantSettingsUpdateProposal
   | AssistantCardProposal
   | AssistantInstallmentProposal;
 
@@ -185,6 +254,12 @@ function isAssistantProposal(value: unknown): value is AssistantProposalRecord {
   const isScope = (scope: unknown): boolean => ["personal", "partner", "shared"].includes(String(scope));
   const isEffects = (effects: unknown): effects is string[] => Array.isArray(effects) &&
     effects.length > 0 && effects.every((item) => typeof item === "string");
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    Boolean(value && typeof value === "object" && !Array.isArray(value));
+  const isReminderDays = (value: unknown): boolean => Array.isArray(value) &&
+    value.every((day) => [0, 1, 3, 7].includes(Number(day)));
+  const isCategoryStyle = (value: unknown): boolean => isObject(value) &&
+    typeof value.icon === "string" && typeof value.color === "string" && /^#[\da-fA-F]{6}$/.test(value.color);
   const isInstallments = (items: unknown): boolean => Array.isArray(items) && items.length >= 2 &&
     items.every((item) => item && typeof item === "object" &&
       isCents((item as Record<string, unknown>).amountCents, true) &&
@@ -220,10 +295,61 @@ function isAssistantProposal(value: unknown): value is AssistantProposalRecord {
             (proposal.currentCents === undefined || isCents(proposal.currentCents)) &&
             (proposal.targetDate === undefined || isDate(proposal.targetDate)) &&
             (proposal.monthlyContributionCents === undefined || isCents(proposal.monthlyContributionCents))
+          : proposal.type === "goal_create"
+            ? typeof proposal.name === "string" && proposal.name.length > 0 && isScope(proposal.scope) &&
+              isCents(proposal.targetCents, true) && isDate(proposal.targetDate) &&
+              isCents(proposal.monthlyContributionCents)
+            : proposal.type === "record_create"
+              ? isObject(proposal.record) && (
+                proposal.record.collection === "accounts"
+                  ? typeof proposal.record.name === "string" && isScope(proposal.record.scope) &&
+                    typeof proposal.record.institution === "string" && typeof proposal.record.type === "string" &&
+                    (proposal.record.openingBalanceCents === null || isCents(proposal.record.openingBalanceCents)) &&
+                    isDate(proposal.record.balanceDate) && typeof proposal.record.isMealBenefit === "boolean" &&
+                    typeof proposal.record.isEmergencyReserve === "boolean" && typeof proposal.record.notificationsEnabled === "boolean" &&
+                    isReminderDays(proposal.record.reminderDays)
+                  : proposal.record.collection === "cards"
+                    ? typeof proposal.record.name === "string" && isScope(proposal.record.scope) &&
+                      typeof proposal.record.institution === "string" &&
+                      (proposal.record.limitCents === null || isCents(proposal.record.limitCents)) &&
+                      (proposal.record.usedLimitCents === null || isCents(proposal.record.usedLimitCents)) &&
+                      (proposal.record.closingDay === null || Number.isInteger(proposal.record.closingDay)) &&
+                      (proposal.record.dueDay === null || Number.isInteger(proposal.record.dueDay))
+                    : proposal.record.collection === "recurringBills" &&
+                      typeof proposal.record.name === "string" && isScope(proposal.record.scope) &&
+                      (proposal.record.amountCents === null || isCents(proposal.record.amountCents, true)) &&
+                      typeof proposal.record.category === "string" && typeof proposal.record.account === "string" &&
+                      (proposal.record.dueDay === null || Number.isInteger(proposal.record.dueDay)) &&
+                      isDate(proposal.record.endDate) && typeof proposal.record.essential === "boolean" &&
+                      typeof proposal.record.automaticDebit === "boolean" &&
+                      typeof proposal.record.notificationsEnabled === "boolean" && isReminderDays(proposal.record.reminderDays)
+              ) && (proposal.documentVersion === undefined || Number.isSafeInteger(proposal.documentVersion)) &&
+                (proposal.effects === undefined || isEffects(proposal.effects))
+            : proposal.type === "record_update"
+              ? typeof proposal.recordId === "string" && isObject(proposal.update) &&
+                ["accounts", "cards", "recurringBills", "transfers"].includes(String(proposal.update.collection)) &&
+                isObject(proposal.update.changes) && Object.keys(proposal.update.changes).length > 0 &&
+                (proposal.before === undefined || isObject(proposal.before)) &&
+                Number.isSafeInteger(proposal.documentVersion) && isEffects(proposal.effects)
+            : proposal.type === "category_create"
+              ? typeof proposal.name === "string" && proposal.name.length > 0 &&
+                (proposal.style === undefined || isCategoryStyle(proposal.style)) &&
+                Number.isSafeInteger(proposal.documentVersion) && isEffects(proposal.effects)
+            : proposal.type === "category_update"
+              ? typeof proposal.category === "string" &&
+                (proposal.name === undefined || typeof proposal.name === "string") &&
+                (proposal.style === undefined || isCategoryStyle(proposal.style)) &&
+                typeof proposal.before === "string" && Number.isSafeInteger(proposal.documentVersion) && isEffects(proposal.effects)
+            : proposal.type === "settings_update"
+              ? isObject(proposal.changes) &&
+                (proposal.changes.reserveTargetCents === undefined || isCents(proposal.changes.reserveTargetCents)) &&
+                (proposal.changes.weddingAmountConfirmed === undefined || typeof proposal.changes.weddingAmountConfirmed === "boolean") &&
+                (proposal.changes.couple === undefined || isObject(proposal.changes.couple)) &&
+                Number.isSafeInteger(proposal.documentVersion) && isEffects(proposal.effects)
           : proposal.type === "card"
             ? typeof proposal.cardId === "string" &&
               (proposal.limitCents === undefined || proposal.limitCents === null || isCents(proposal.limitCents)) &&
-              (proposal.usedLimitCents === undefined || proposal.usedLimitCents === null || isCents(proposal.usedLimitCents))
+                (proposal.usedLimitCents === undefined || proposal.usedLimitCents === null || isCents(proposal.usedLimitCents))
             : proposal.type === "installment"
               ? typeof proposal.name === "string" && typeof proposal.category === "string" &&
                 typeof proposal.account === "string" && isScope(proposal.scope) &&

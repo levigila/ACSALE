@@ -974,6 +974,115 @@ describe("authenticated financial storage", () => {
       .toContain("Categorias disponíveis: Alimentação, Saúde, Outros.");
   });
 
+  it("creates a separate shared goal from a multi-turn request and confirms it", async () => {
+    const data = structuredClone(initialData);
+    data.goals = [{
+      id: "wedding",
+      scope: "shared",
+      name: "Casamento",
+      targetCents: 3500000,
+      currentCents: 367936,
+      targetDate: "2028-01-31",
+      monthlyContributionCents: 0,
+      priority: "high"
+    }];
+    await repository.write(0, data);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Faltam R$ 66.320,64; para janeiro de 2029, o aporte estimado é R$ 2.652,83 por mês. Quer que eu ajuste a meta atual?"
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Aguarde a validação.",
+          proposals: [{
+            type: "goal_create",
+            name: "Casamento (2° Opção)"
+          }]
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Vou criar Casamento (2° Opção) com alvo de R$ 70.000, prazo janeiro de 2029 e aporte mensal de R$ 2.652,83. Confirme se está correto."
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Aguarde a validação.",
+          proposals: [{
+            type: "goal_create",
+            name: "Casamento (2° Opção)"
+          }]
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Aguarde a validação.",
+          proposals: [{
+            type: "goal_create",
+            name: "Casamento (2° Opção)"
+          }]
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
+          reply: "Confira a nova meta antes de confirmar.",
+          proposals: [{
+            type: "goal_create",
+            name: "Casamento (2° Opção)",
+            scope: "shared",
+            targetCents: 7000000,
+            targetDate: "2029-01-31",
+            monthlyContributionCents: 265283
+          }]
+        }) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const agent = request.agent(app);
+    await login(agent);
+
+    const send = (message) => agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message,
+      localDate: "2026-12-21",
+      scope: "shared"
+    });
+    expect((await send("Para um casamento de 70mil, quanto tenho que juntar mensalmente para ter esse valor até Jan de 2029")).body.proposalIds).toEqual([]);
+    const invalidCreation = await send("Não quero que ajuste, quero que crie outra meta juntos Casamento (2° Opção)");
+    expect(invalidCreation.body.proposalIds).toEqual([]);
+    expect((await agent.get("/api/assistant/messages")).body.messages.at(-1).content).toContain("formato inválido");
+    expect((await send("quero que crie outra meta juntos Casamento (2° Opção)")).body.proposalIds).toEqual([]);
+    expect((await send("Ok")).body.proposalIds).toEqual([]);
+    expect((await send("Confirmo")).body.proposalIds).toEqual([]);
+    const proposed = await send("Sim");
+    expect(proposed.status).toBe(200);
+    expect(proposed.body.proposalIds).toHaveLength(1);
+    const history = (await agent.get("/api/assistant/messages")).body.messages;
+    expect(history.at(-1).proposals[0].proposal).toMatchObject({
+      type: "goal_create",
+      name: "Casamento (2° Opção)",
+      scope: "shared",
+      targetCents: 7000000,
+      targetDate: "2029-01-31",
+      monthlyContributionCents: 265283
+    });
+    expect((await repository.read()).data.goals).toHaveLength(1);
+
+    const confirmed = await agent.post(`/api/assistant/proposals/${proposed.body.proposalIds[0]}/confirm`).set("Origin", origin).send({});
+    expect(confirmed.status).toBe(200);
+    const stored = await repository.read();
+    expect(stored.data.goals).toHaveLength(2);
+    expect(stored.data.goals[1]).toMatchObject({
+      scope: "shared",
+      name: "Casamento (2° Opção)",
+      targetCents: 7000000,
+      currentCents: 0,
+      targetDate: "2029-01-31",
+      monthlyContributionCents: 265283,
+      priority: "normal"
+    });
+  });
+
   it.each(["alimentos", "refeição", "Alimentação"])("accepts 99 and the category expression %s", async (categoryText) => {
     const data = structuredClone(initialData);
     data.accounts.push({ id: "bank", name: "99Pay", institution: "99", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" });
