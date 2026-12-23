@@ -1083,6 +1083,117 @@ describe("authenticated financial storage", () => {
     });
   });
 
+  it("uses the explicitly requested shared tab through clarification and confirms both goal changes", async () => {
+    const data = structuredClone(initialData);
+    data.goals = [
+      { id: "wedding", scope: "shared", name: "Casamento", targetCents: 3500000, currentCents: 367936, targetDate: "2028-01-31", monthlyContributionCents: 0, priority: "high" },
+      { id: "private-goal", scope: "personal", name: "Meta pessoal", targetCents: 10000, currentCents: 0, targetDate: "", monthlyContributionCents: 0, priority: "normal" }
+    ];
+    await repository.write(0, data);
+    const response = (reply, proposals = []) => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ reply, proposals }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response("Qual nome, valor-alvo, prazo e contribuição mensal?"))
+      .mockResolvedValueOnce(response("Qual contribuição mensal você quer?"))
+      .mockResolvedValueOnce(response("Confira as duas propostas.", [
+        { type: "goal_create", name: "Casamento (2° Opção)", scope: "shared", targetCents: 3500000, targetDate: "2029-01-31", monthlyContributionCents: 50000 },
+        { type: "goal", goalId: "wedding", targetCents: 2000000 }
+      ]));
+    vi.stubGlobal("fetch", fetchMock);
+    const agent = request.agent(app);
+    await login(agent);
+    const send = (message, scope) => agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message, localDate: "2026-12-22", scope
+    });
+
+    await send("Oi, gostaria de criar uma nova meta", "personal");
+    const clarified = await send("quero a meta na aba juntos, chamado: Casamento (2° Opção). para Jan de 2029. com o valor de 35 mil e ajuste a primeira opção do casamento que ja existe na aba para 20 mil", "personal");
+    expect(clarified.body).toMatchObject({ scope: "shared", proposalIds: [] });
+    const providerRequest = JSON.parse(fetchMock.mock.calls[1][1].body);
+    const context = JSON.parse(providerRequest.messages.at(-1).content[0].text);
+    expect(context.financialScope).toBe("shared");
+    expect(context.financialContext.goals.map((goal) => goal.name)).toEqual(["Casamento"]);
+    expect((await agent.get("/api/assistant/messages")).body.messages.at(-1).content).toContain("aba Juntos");
+
+    const proposed = await send("Quero 500 de contribuição mensal", "shared");
+    expect(proposed.status).toBe(200);
+    expect(proposed.body.proposalIds).toHaveLength(2);
+    expect((await repository.read()).data.goals).toHaveLength(2);
+    for (const id of proposed.body.proposalIds) {
+      expect((await agent.post(`/api/assistant/proposals/${id}/confirm`).set("Origin", origin).send({})).status).toBe(200);
+    }
+    const goals = (await repository.read()).data.goals;
+    expect(goals.find((goal) => goal.id === "wedding").targetCents).toBe(2000000);
+    expect(goals.find((goal) => goal.name === "Casamento (2° Opção)")).toMatchObject({
+      scope: "shared", targetCents: 3500000, monthlyContributionCents: 50000, currentCents: 0
+    });
+    expect(goals.find((goal) => goal.id === "private-goal").targetCents).toBe(10000);
+  });
+
+  it("keeps the original request after the previous scope errors", async () => {
+    await repository.write(0, structuredClone(initialData));
+    await repository.appendAssistantTurn("Oi, gostaria de criar uma nova meta", "Qual nome, valor-alvo, prazo e contribuição mensal?", []);
+    await repository.appendAssistantTurn("quero a meta na aba juntos, chamado: Casamento (2° Opção). para Jan de 2029. com o valor de 35 mil", "Qual contribuição mensal você quer?", []);
+    await repository.appendAssistantTurn("Quero 500 de contribuição mensal", "A proposta não corresponde à aba financeira selecionada.", []);
+    await repository.appendAssistantTurn("É na aba juntos", "Peça explicitamente para criar uma nova meta.", []);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Confira a proposta.", proposals: [{
+          type: "goal_create", name: "Casamento (2° Opção)", scope: "shared",
+          targetCents: 3500000, targetDate: "2029-01-31", monthlyContributionCents: 50000
+        }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const proposed = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "É na aba juntos", localDate: "2026-12-22", scope: "personal"
+    });
+    expect(proposed.body.scope).toBe("shared");
+    expect(proposed.body.proposalIds).toHaveLength(1);
+    expect((await repository.read()).data.goals.some((goal) => goal.name === "Casamento (2° Opção)")).toBe(false);
+  });
+
+  it.each([
+    "Crie uma meta na aba Juntos e outra na aba Minhas.",
+    "Não quero criar uma meta na aba Juntos."
+  ])("asks for clarification when the requested tab is ambiguous: %s", async (message) => {
+    await repository.write(0, structuredClone(initialData));
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const agent = request.agent(app);
+    await login(agent);
+    const result = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message, localDate: "2026-12-22", scope: "personal"
+    });
+    expect(result.body).toMatchObject({ scope: "personal", proposalIds: [] });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect((await agent.get("/api/assistant/messages")).body.messages.at(-1).content).toContain("uma única aba");
+  });
+
+  it("does not create a duplicate of a legacy shared goal without an explicit scope", async () => {
+    const data = structuredClone(initialData);
+    data.goals[0] = { ...data.goals[0], name: "Casamento" };
+    delete data.goals[0].scope;
+    await repository.write(0, data);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        reply: "Confira a proposta.", proposals: [{
+          type: "goal_create", name: "Casamento", scope: "shared",
+          targetCents: 3500000, targetDate: "", monthlyContributionCents: 0
+        }]
+      }) } }]
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const agent = request.agent(app);
+    await login(agent);
+    const result = await agent.post("/api/assistant/messages").set("Origin", origin).send({
+      message: "Crie uma nova meta Casamento de 35 mil na aba Juntos.", localDate: "2026-12-22", scope: "personal"
+    });
+    expect(result.body.proposalIds).toEqual([]);
+    expect((await agent.get("/api/assistant/messages")).body.messages.at(-1).content).toContain("Já existe uma meta");
+  });
+
   it.each(["alimentos", "refeição", "Alimentação"])("accepts 99 and the category expression %s", async (categoryText) => {
     const data = structuredClone(initialData);
     data.accounts.push({ id: "bank", name: "99Pay", institution: "99", type: "Conta", openingBalanceCents: 0, balanceDate: "", owner: "Pessoal" });

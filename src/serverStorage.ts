@@ -398,14 +398,19 @@ export async function clearAssistantHistory(): Promise<void> {
   }
 }
 
-export async function sendAssistantMessage(message: string, localDate: string, scope: "personal" | "partner" | "shared", attachmentText?: string, attachmentImages?: { mimeType: string; data: string }[]): Promise<void> {
-  await request("/api/assistant/messages", "POST", {
+export async function sendAssistantMessage(message: string, localDate: string, scope: "personal" | "partner" | "shared", attachmentText?: string, attachmentImages?: { mimeType: string; data: string }[]): Promise<"personal" | "partner" | "shared"> {
+  const result = await request("/api/assistant/messages", "POST", {
     message,
     localDate,
     scope,
     ...(attachmentText ? { attachmentText } : {}),
     ...(attachmentImages?.length ? { attachmentImages } : {})
   });
+  if (!result || typeof result !== "object" || !("scope" in result) ||
+      (result.scope !== "personal" && result.scope !== "partner" && result.scope !== "shared")) {
+    throw new Error("O servidor não confirmou a aba usada pelo assistente.");
+  }
+  return result.scope;
 }
 
 export async function editAssistantProposal(id: string, proposal: AssistantActionProposal): Promise<void> {

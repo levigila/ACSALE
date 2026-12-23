@@ -50,6 +50,7 @@ export function AssistantPage({
   transferAccounts,
   goals,
   cards,
+  onScopeChange,
   onDocumentChanged
 }: {
   enabled: boolean;
@@ -60,6 +61,7 @@ export function AssistantPage({
   transferAccounts: string[];
   goals: FinancialGoal[];
   cards: Card[];
+  onScopeChange: (scope: FinancialScope) => void;
   onDocumentChanged: () => Promise<void>;
 }) {
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
@@ -73,6 +75,8 @@ export function AssistantPage({
   const [error, setError] = useState("");
   const messagesRef = useRef<HTMLDivElement>(null);
   const refreshSequenceRef = useRef(0);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const shouldListenRef = useRef(false);
   const transcriptBaseRef = useRef("");
@@ -112,8 +116,9 @@ export function AssistantPage({
     setPendingMessage(message);
     let sent = false;
     try {
-      await sendAssistantMessage(message, localDateString(), scope, attachmentText || undefined, attachmentImages);
+      const effectiveScope = await sendAssistantMessage(message, localDateString(), scope, attachmentText || undefined, attachmentImages);
       sent = true;
+      if (scopeRef.current === scope && effectiveScope !== scope) onScopeChange(effectiveScope);
       setDraft("");
       setAttachmentText("");
       setAttachmentImages([]);

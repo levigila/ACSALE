@@ -327,6 +327,7 @@ export function AssistantProposalCard({
         </>}
         {record.proposal.type === "goal" && <>
           <div><dt>Meta</dt><dd>{record.proposal.name ?? goalForProposal?.name ?? record.proposal.goalId}</dd></div>
+          {goalForProposal && <div><dt>Responsável</dt><dd>{scopeLabel(goalForProposal.scope ?? "shared")}</dd></div>}
           <div><dt>{record.proposal.targetCents === undefined ? "Alvo atual" : "Novo alvo"}</dt><dd>{formatMoney(record.proposal.targetCents ?? goalForProposal?.targetCents ?? null)}</dd></div>
           <div><dt>{record.proposal.currentCents === undefined ? "Valor atual" : "Novo valor atual"}</dt><dd>{formatMoney(record.proposal.currentCents ?? goalForProposal?.currentCents ?? null)}</dd></div>
           <div><dt>{record.proposal.targetDate === undefined ? "Prazo atual" : "Novo prazo"}</dt><dd>{(record.proposal.targetDate ?? goalForProposal?.targetDate) || "Não definido"}</dd></div>
