@@ -30,7 +30,7 @@ type Page = "overview" | "entries" | "accounts" | "cards" | "goals" | "projectio
 const navigation: { id: Page; label: string; icon: string; group: string }[] = [
   { id: "overview", label: "Visão geral", icon: "◫", group: "VISÃO GERAL" },
   { id: "entries", label: "Movimentações", icon: "⇄", group: "MINHAS FINANÇAS" },
-  { id: "accounts", label: "Contas bancárias", icon: "▣", group: "MINHAS FINANÇAS" },
+  { id: "accounts", label: "Contas bancárias / Despesas", icon: "▣", group: "MINHAS FINANÇAS" },
   { id: "cards", label: "Cartões", icon: "▤", group: "MINHAS FINANÇAS" },
   { id: "goals", label: "Metas financeiras", icon: "◎", group: "PLANEJAMENTO" },
   { id: "projection", label: "Projeções", icon: "⌁", group: "PLANEJAMENTO" },
