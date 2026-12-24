@@ -137,6 +137,30 @@ describe("authenticated financial storage", () => {
     expect((await agent.put("/api/data").set("Origin", origin).send({ version: 0, data })).status).toBe(409);
   });
 
+  it("persists the couple distribution without creating financial movements", async () => {
+    const agent = request.agent(app);
+    await login(agent);
+    const data = structuredClone(initialData);
+    data.couple = {
+      incomeOne: "1000,00", incomeTwo: "500,00", essentials: "510,00", saving: "495,00", leisure: "110,00",
+      distribution: {
+        method: "custom", essentialBase: "400,00",
+        percentages: { reserve: 20, investments: 15, goals: 10, leisure: 10, variable: 10, individual: 35 },
+        applied: {
+          essentialCents: 40000,
+          amounts: { reserve: 22000, investments: 16500, goals: 11000, leisure: 11000, variable: 11000, individual: 38500 }
+        }
+      }
+    };
+    const saved = await agent.put("/api/data").set("Origin", origin).send({ version: 0, data });
+    expect(saved.status).toBe(200);
+    const stored = (await agent.get("/api/data")).body.data;
+    expect(stored.couple).toEqual(data.couple);
+    expect(stored.entries).toEqual([]);
+    expect(stored.transfers).toEqual([]);
+    expect(stored.goals).toEqual(data.goals);
+  });
+
   it("recalculates due notifications when a movement's due date changes", async () => {
     const agent = request.agent(app);
     await login(agent);

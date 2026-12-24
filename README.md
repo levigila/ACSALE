@@ -28,6 +28,8 @@ As movimentações são separadas por responsável: **Minhas**, **Acsa** e **Jun
 
 Nas metas financeiras, o ACSALE calcula o aporte mensal necessário para alcançar o valor-alvo no prazo informado, compara com o aporte escolhido e permite aplicar a sugestão. O cálculo considera o saldo informado e não presume juros ou rendimentos.
 
+O planejamento do casal permanece uma simulação global, comum às abas. A distribuição inteligente apresenta uma prévia em centavos, com percentuais configuráveis sobre o saldo após despesas essenciais; 50/30/20 e 60/20/20 são indicadores de referência, não metas obrigatórias. As despesas recorrentes de Juntos podem ser copiadas explicitamente para a prévia, sem somá-las automaticamente aos lançamentos. A confirmação de **Aplicar distribuição recomendada** substitui os valores agregados do planejamento, sem criar movimentações. Alterações posteriores não atualizam silenciosamente os valores aprovados. Se o saldo individual tiver um centavo indivisível, ele é atribuído ao participante 1. O período selecionado filtra apenas as referências, não cria planejamentos mensais.
+
 Um banco já preenchido não aceita essa importação inicial. Para evitar perda de dados, a gravação no servidor usa um número de versão: se outra sessão tiver salvo antes, o servidor rejeita a gravação e a tela mantém a cópia não salva para exportação. No modo servidor, as alterações são enviadas automaticamente; em caso de falha, a tela informa o erro e oferece nova tentativa.
 
 ## Configuração no Render com Neon

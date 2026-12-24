@@ -24,6 +24,7 @@ import { categoryIcons } from "./finance";
 import type { Account, AppData, Card, CategoryStyle, DataConfidence, Entry, EntryStatus, FinancialGoal, FinancialNotification, FinancialScope, GoalAllocation, RecurringBill } from "./finance";
 import { changePassword, clearNotifications, fetchDocument, fetchNotifications, fetchPushEndpoints, fetchPushPublicKey, generateFinancialInsights, login, logout, markNotificationRead, removePushSubscription, saveDocument, savePushSubscription, serverMode, ServerError } from "./serverStorage";
 import { AssistantPage } from "./assistant";
+import { CoupleDistributionPanel } from "./CoupleDistributionPanel";
 
 type Page = "overview" | "entries" | "accounts" | "cards" | "goals" | "projection" | "couple" | "categories" | "assistant";
 
@@ -693,7 +694,7 @@ function App() {
             weddingAmountConfirmed: goals.some((goal) => goal.id === "wedding") ? confirmed : current.weddingAmountConfirmed
           }))} />}
           {page === "projection" && <ProjectionPage entries={data.entries.filter((entry) => entry.scope === activeScope)} month={month} />}
-          {page === "couple" && <CouplePlanner plan={{ ...initialData.couple!, ...data.couple }} onChange={(couple) => updateData((current) => ({ ...current, couple }))} />}
+          {page === "couple" && <CouplePlanner data={data} month={month} plan={{ ...initialData.couple!, ...data.couple }} onChange={(couple) => updateData((current) => ({ ...current, couple }))} />}
           {page === "categories" && <CategoriesPage categories={data.categories} categoryStyles={data.categoryStyles} onSave={(categories, categoryStyles, rename) => updateData((current) => ({
             ...current,
             categories,
@@ -1362,13 +1363,20 @@ function ProjectionPage({ entries, month }: { entries: Entry[]; month: string })
   </div>;
 }
 
-function CouplePlanner({ plan, onChange }: { plan: NonNullable<AppData["couple"]>; onChange: (plan: NonNullable<AppData["couple"]>) => void }) {
+function CouplePlanner({ data, month, plan, onChange }: { data: AppData; month: string; plan: NonNullable<AppData["couple"]>; onChange: (plan: NonNullable<AppData["couple"]>) => void }) {
   const { incomeOne, incomeTwo, essentials, saving, leisure } = plan;
-  const update = (key: keyof typeof plan, value: string) => onChange({ ...plan, [key]: value });
+  const update = (key: "incomeOne" | "incomeTwo" | "essentials" | "saving" | "leisure", value: string) => onChange({ ...plan, [key]: value });
   const parse = (value: string) => parseMoneyToCents(value) ?? 0;
+  const invalid = [incomeOne, incomeTwo, essentials, saving, leisure].some((value) => {
+    if (!value.trim()) return false;
+    const parsed = parseMoneyToCents(value);
+    return parsed === null || !Number.isSafeInteger(parsed) || parsed < 0 || parsed > 1_000_000_000_000;
+  });
+  const canSummarize = !invalid && Boolean(incomeOne.trim() && incomeTwo.trim());
   const totalIncome = parse(incomeOne) + parse(incomeTwo);
   const distributable = totalIncome - parse(essentials) - parse(saving) - parse(leisure);
-  const share = Math.max(0, Math.floor(distributable / 2));
+  const shareOne = Math.max(0, Math.ceil(distributable / 2));
+  const shareTwo = Math.max(0, Math.floor(distributable / 2));
   const hasDeficit = distributable < 0;
   return <div className="content-stack">
     <div className="intro-banner couple-banner"><span className="intro-icon">♡</span><div><b>Planejamento do casal — simulação conjunta</b><p>Este planejamento é compartilhado pelas três abas. Rendas e custos seguem em branco até serem informados; nada será transferido nem contabilizado como movimentação real.</p></div></div>
@@ -1384,14 +1392,17 @@ function CouplePlanner({ plan, onChange }: { plan: NonNullable<AppData["couple"]
         <div className="formula-note">Alterações são salvas automaticamente. Saldo distribuível = renda informada − despesas − metas − lazer.</div>
       </section>
       <section className="panel couple-results"><div className="panel-heading"><div><h3>Resumo simulado</h3><p>Valores salvos como planejamento, sem transferências reais.</p></div><span className="simulation-tag">SIMULAÇÃO</span></div>
-        <div className="pot-row"><span><i className="pot-dot shared-pot" />Pote compartilhado</span><b>{formatMoney(Math.max(0, parse(essentials) + parse(saving) + parse(leisure)))}</b></div>
-        <div className="pot-row"><span><i className="pot-dot levi-pot" />Individual — participante 1</span><b>{formatMoney(share)}</b></div>
-        <div className="pot-row"><span><i className="pot-dot acsa-pot" />Individual — participante 2</span><b>{formatMoney(share)}</b></div>
-        <div className={`distributable ${hasDeficit ? "deficit" : ""}`}><span>{hasDeficit ? "Déficit do cenário" : "Valor não alocado"}</span><strong>{formatMoney(hasDeficit ? Math.abs(distributable) : distributable % 2)}</strong></div>
-        {hasDeficit && <p className="deficit-message">As despesas e reservas configuradas superam a renda informada. As mesadas foram limitadas a zero.</p>}
-        {!incomeOne && !incomeTwo && <p className="empty-income">Informe rendas para calcular os potes. Nenhuma renda foi presumida.</p>}
+        <div className="pot-row"><span><i className="pot-dot shared-pot" />Pote compartilhado</span><b>{formatMoney(canSummarize ? Math.max(0, parse(essentials) + parse(saving) + parse(leisure)) : null)}</b></div>
+        <div className="pot-row"><span><i className="pot-dot levi-pot" />Individual — participante 1</span><b>{formatMoney(canSummarize ? shareOne : null)}</b></div>
+        <div className="pot-row"><span><i className="pot-dot acsa-pot" />Individual — participante 2</span><b>{formatMoney(canSummarize ? shareTwo : null)}</b></div>
+        <div className={`distributable ${canSummarize && hasDeficit ? "deficit" : ""}`}><span>{canSummarize && hasDeficit ? "Déficit do cenário" : "Valor não alocado"}</span><strong>{formatMoney(canSummarize ? (hasDeficit ? Math.abs(distributable) : 0) : null)}</strong></div>
+        {canSummarize && hasDeficit && <p className="deficit-message">As despesas e reservas configuradas superam a renda informada. As mesadas foram limitadas a zero.</p>}
+        {invalid && <p className="deficit-message">Revise os valores: use quantias válidas e não negativas.</p>}
+        {!invalid && !canSummarize && <p className="empty-income">Informe as duas rendas para calcular os potes. Nenhuma renda foi presumida.</p>}
+        {canSummarize && (!essentials.trim() || !saving.trim() || !leisure.trim()) && <p className="empty-income">Campos compartilhados em branco não foram informados e não entram neste resumo.</p>}
       </section>
     </div>
+    <CoupleDistributionPanel data={data} month={month} plan={plan} onChange={onChange} />
     <section className="panel couple-rules"><h3>Regras deste planejamento</h3><div className="rule-list"><span>✓ <b>Três potes</b> — compartilhado e dois individuais</span><span>✓ <b>Divisão igual</b> — padrão editável no futuro</span><span>✓ <b>Sem transferência real</b> — é uma simulação</span><span>✓ <b>Privacidade</b> — gastos individuais não são detalhados aqui</span></div></section>
   </div>;
 }

@@ -124,6 +124,21 @@ export interface CouplePlan {
   essentials: string;
   saving: string;
   leisure: string;
+  distribution?: CoupleDistribution;
+}
+
+export type CoupleDistributionCategory = "reserve" | "investments" | "goals" | "leisure" | "variable" | "individual";
+export type CoupleDistributionMethod = "intelligent" | "50-30-20" | "60-20-20" | "custom";
+export type CoupleDistributionValues = Record<CoupleDistributionCategory, number>;
+
+export interface CoupleDistribution {
+  method: CoupleDistributionMethod;
+  essentialBase: string;
+  percentages: CoupleDistributionValues;
+  applied?: {
+    essentialCents: number;
+    amounts: CoupleDistributionValues;
+  };
 }
 
 export interface AppData {
@@ -488,5 +503,20 @@ function isCard(value: unknown): value is Card {
 function isCouplePlan(value: unknown): value is CouplePlan {
   if (!isRecord(value)) return false;
   return isText(value.incomeOne) && isText(value.incomeTwo) && isText(value.essentials) &&
-    isText(value.saving) && isText(value.leisure);
+    isText(value.saving) && isText(value.leisure) &&
+    (value.distribution === undefined || isCoupleDistribution(value.distribution));
+}
+
+function isCoupleDistribution(value: unknown): value is CoupleDistribution {
+  if (!isRecord(value) || !["intelligent", "50-30-20", "60-20-20", "custom"].includes(String(value.method)) ||
+      !isText(value.essentialBase) || !isRecord(value.percentages)) return false;
+  const keys = ["reserve", "investments", "goals", "leisure", "variable", "individual"];
+  if (!keys.every((key) => isCents((value.percentages as Record<string, unknown>)[key]) &&
+      Number((value.percentages as Record<string, unknown>)[key]) >= 0 &&
+      Number((value.percentages as Record<string, unknown>)[key]) <= 100)) return false;
+  if (value.applied === undefined) return true;
+  if (!isRecord(value.applied) || !isCents(value.applied.essentialCents) || value.applied.essentialCents < 0 ||
+      !isRecord(value.applied.amounts)) return false;
+  const amounts = value.applied.amounts;
+  return keys.every((key) => isCents(amounts[key]) && Number(amounts[key]) >= 0);
 }

@@ -313,6 +313,11 @@ td { padding: 12px 13px; border-top: 1px solid #f1f3f7; color: #68758a; font-siz
 .couple-banner .intro-icon { color: #d47c96; background: #fdebf1; }
 .couple-layout { display: grid; grid-template-columns: 1.1fr .9fr; gap: 14px; }
 .couple-inputs, .couple-results { min-height: 300px; }
+.couple-distribution-list { display: grid; gap: 8px; margin: 14px 0; }
+.couple-distribution-row { display: grid; grid-template-columns: minmax(140px, 1fr) 100px 150px minmax(130px, 1fr); align-items: end; gap: 10px; font-size: 11px; }
+.couple-distribution-row label { display: grid; gap: 4px; color: #748198; }
+.couple-distribution-row input { min-width: 0; width: 100%; padding: 8px; border: 1px solid #e6eaf1; border-radius: 7px; }
+@media (max-width: 700px) { .couple-distribution-row { grid-template-columns: 1fr 1fr; } }
 .simulator-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; margin-top: 19px; }
 .formula-note { margin-top: 16px; padding: 10px 11px; border-radius: 7px; color: #748198; background: #f7f8fb; font-size: 8px; }
 .simulation-tag { padding: 4px 7px; border-radius: 20px; color: #816ab9; background: #f2edfc; font-size: 7px; font-weight: 700; letter-spacing: .05em; }

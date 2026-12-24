@@ -121,12 +121,27 @@ const installmentPlan = z.object({
   entryIds: z.array(id).min(1).max(120)
 }).strict();
 
+const distributionValues = z.object({
+  reserve: cents.nonnegative(),
+  investments: cents.nonnegative(),
+  goals: cents.nonnegative(),
+  leisure: cents.nonnegative(),
+  variable: cents.nonnegative(),
+  individual: cents.nonnegative()
+}).strict();
+
 const couple = z.object({
   incomeOne: z.string().max(64),
   incomeTwo: z.string().max(64),
   essentials: z.string().max(64),
   saving: z.string().max(64),
-  leisure: z.string().max(64)
+  leisure: z.string().max(64),
+  distribution: z.object({
+    method: z.enum(["intelligent", "50-30-20", "60-20-20", "custom"]),
+    essentialBase: z.string().max(64),
+    percentages: distributionValues.refine((value) => Object.values(value).every((item) => item <= 100)),
+    applied: z.object({ essentialCents: cents.nonnegative(), amounts: distributionValues }).strict().optional()
+  }).strict().optional()
 }).strict();
 
 const categoryStyle = z.object({
